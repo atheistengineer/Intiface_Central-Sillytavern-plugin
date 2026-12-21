@@ -1,8 +1,10 @@
 # Intiface Central for SillyTavern
 
-[中文版](README_zh.md)
-
 This is an extension for SillyTavern that connects to [Intiface Central](https://intiface.com/) over the Buttplug protocol, so you can control compatible devices manually or from the chat.
+
+This repository is an English translation and Buttplug library update derived from [Enclave0775's original Intiface Central SillyTavern plugin](https://github.com/Enclave0775/Intiface_Central-Sillytavern-plugin). The user-facing text, documentation, and world-info assets have been translated into English, and the integration has been updated for the current Buttplug JS client API.
+
+The original implementation and authorship belong to **Enclave0775**. Translation, maintenance, and library updates in this repository are maintained by **atheistengineer**.
 
 ## ⚠️ Safety Warning
 
@@ -28,7 +30,7 @@ Which of these a device actually has is decided by the device itself, not by thi
 
 ### How to stop the device immediately
 
-1.  Press **全部停止 (Stop All)** in the control panel — one click zeroes every connected device, cancels running patterns, queued commands and the reading animation, and unchecks **Loop Patterns**. The connection stays open, so the next chat message works normally.
+1.  Press **Stop All** in the control panel — one click zeroes every connected device, cancels running patterns, queued commands and the reading animation, and unchecks **Loop Patterns**. The connection stays open, so the next chat message works normally.
 2.  Press **Stop Vibrate** / **Stop Oscillate** / **Stop Stroking** on a specific device card. On purpose, these also pause the playlist/queue, so stopping mid-playback really stops everything — press **Resume** to continue or **Restart** to start over. **Stop Stroking** only cancels the next stroke, so a stroker stops where it currently is.
 3.  Press **Disconnect** in the control panel — it sends *Stop All Devices* to Intiface, clears the command queue and stops every queued and looping command.
 4.  In Intiface Central, stop the engine (it ends the server session and stops all device output), or use the sliders / stop controls in its Devices tab.
@@ -61,7 +63,7 @@ Which of these a device actually has is decided by the device itself, not by thi
 1.  Open SillyTavern.
 2.  Click the "Extensions" button in the top toolbar.
 3.  Click "Install Extension".
-4.  Copy this URL into the input field: https://github.com/Enclave0775/Intiface_Central-Sillytavern-plugin
+4.  Copy this URL into the input field: https://github.com/atheistengineer/Intiface_Central-Sillytavern-plugin
 5.  Click "Install just for me" or "Install for all users".
 
 ## How to Use
@@ -161,11 +163,18 @@ To create complex linear movement patterns with variable positions, speeds, and 
 
 This extension is licensed under the **GNU Affero General Public License v3.0 or later** (AGPL-3.0-or-later). The full text is in the [LICENSE](LICENSE) file.
 
+## Attribution
+
+*   Original project: [Enclave0775/Intiface_Central-Sillytavern-plugin](https://github.com/Enclave0775/Intiface_Central-Sillytavern-plugin)
+*   Original author: **Enclave0775**
+*   This version: English translation, dependency modernization, and ongoing maintenance by **atheistengineer**
+
 ### Third-party code
 
-`lib/buttplug.js` is an unmodified, minified web build of the [Buttplug JS](https://github.com/buttplugio/buttplug-js) client library:
+The extension loads the browser build of [Buttplug JS](https://github.com/buttplugio/buttplug-js) from jsDelivr. The exact version is managed by npm and recorded in `package-lock.json`.
 
-*   Library: Buttplug JS (npm package `buttplug`) **v3.2.2**, file `dist/web/buttplug.js`
+*   Library: Buttplug JS (npm package `buttplug`) **v5.0.2**, file `dist/web/buttplug.js`
 *   Source: https://github.com/buttplugio/buttplug-js · https://www.npmjs.com/package/buttplug
-*   License: BSD 3-Clause, © Nonpolynomial Labs LLC. The original header is kept inside the file, together with the headers of the dependencies bundled into it.
+*   License: BSD 3-Clause, © Nonpolynomial Labs LLC.
+*   Update: run `npm run buttplug:update`, which installs the latest release and updates the CDN version in `script.js`.
 

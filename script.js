@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { renderExtensionTemplateAsync } from "../../../extensions.js"
+import { registerIntifaceDeviceTool } from "./tool-calling.js"
 
 // @ts-ignore: Hack to suppress IDE errors
 const $ = window.$
@@ -1629,12 +1630,12 @@ async function handleMultiRotate(command) {
       }
 }
 
-async function handleSingleRotate(intensity) {
+async function handleSingleRotate(intensity, clockwise = true) {
     if (!isNaN(intensity) && intensity >= 0 && intensity <= 100) {
       const cappedIntensity = applyMaxRotate(intensity)
       $("#rotate-slider").val(cappedIntensity).trigger("input")
       try {
-        await runRotate(cappedIntensity / 100)
+        await runRotate(cappedIntensity / 100, clockwise)
         updateStatus(`Rotating at ${cappedIntensity}%`)
       } catch (e) {
         // Don't worry about it, some devices don't support this.
@@ -1718,6 +1719,68 @@ function handleLinearSpeed(startPos, endPos, startDur, endDur, steps) {
       }
       strokerLoop()
     }
+}
+
+async function executeDeviceToolCommand(operation, args) {
+    switch (operation) {
+        case "vibrate":
+            if (args.pattern !== undefined) {
+                await handleMultiVibrate(args)
+            } else if (args.motors !== undefined) {
+                await handleArrayVibrate(args.motors)
+            } else {
+                await handleSingleVibrate(Number(args.intensity))
+            }
+            return
+        case "oscillate":
+            if (args.pattern !== undefined) {
+                await handleMultiOscillate(args)
+            } else {
+                await handleSingleOscillate(Number(args.intensity))
+            }
+            return
+        case "rotate":
+            if (args.pattern !== undefined) {
+                await handleMultiRotate(args)
+            } else {
+                await handleSingleRotate(Number(args.intensity), args.clockwise !== false)
+            }
+            return
+        case "linear":
+            handleLinear(Number(args.start_position), Number(args.end_position), Number(args.duration))
+            return
+        case "linear_speed":
+            handleLinearSpeed(
+                Number(args.start_position),
+                Number(args.end_position),
+                Number(args.start_duration),
+                Number(args.end_duration),
+                Number(args.steps),
+            )
+            return
+        case "linear_pattern":
+            handleLinearPattern(args)
+            return
+    }
+}
+
+function registerIntifaceFunctionTool() {
+    registerIntifaceDeviceTool({
+        getContext,
+        minimumDuration: MIN_LINEAR_DURATION_MS,
+        maximumDuration: MAX_LINEAR_DURATION_MS,
+        isAvailable: () => Boolean(client?.connected && device),
+        supports: (operation) => {
+            if (operation === "vibrate") return deviceSupportsOutput(buttplug.OutputType.Vibrate)
+            if (operation === "oscillate") return deviceSupportsOutput(buttplug.OutputType.Oscillate)
+            if (operation === "rotate") return deviceSupportsOutput(buttplug.OutputType.Rotate)
+            return deviceSupportsOutput(buttplug.OutputType.HwPositionWithDuration)
+        },
+        stopActions,
+        stopAll: stopAllNow,
+        execute: executeDeviceToolCommand,
+        logName: NAME,
+    })
 }
 
 // -------------------------------------------------------------------------
@@ -2112,6 +2175,8 @@ $(async () => {
     }
     
     initColorPickers();
+
+    registerIntifaceFunctionTool()
 
     updateButtonStates(client.connected)
     updateStatus("Disconnected")

@@ -3,11 +3,10 @@
 export const INTIFACE_FUNCTION_TOOL_NAME = "intiface_device_control"
 
 function requireNumber(value, name, minimum, maximum) {
-    const number = Number(value)
-    if (!Number.isFinite(number) || number < minimum || number > maximum) {
+    if (typeof value !== "number" || !Number.isFinite(value) || value < minimum || value > maximum) {
         throw new Error(`"${name}" must be a number between ${minimum} and ${maximum}.`)
     }
-    return number
+    return value
 }
 
 function requireInteger(value, name, minimum, maximum = Number.MAX_SAFE_INTEGER) {

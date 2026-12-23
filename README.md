@@ -1,6 +1,9 @@
 # Intiface Central for SillyTavern
 
-This is an extension for SillyTavern that connects to [Intiface Central](https://intiface.com/) over the Buttplug protocol, so you can control compatible devices manually or from the chat.
+This is an extension for SillyTavern that connects to [Intiface Central](https://intiface.com/) over the Buttplug protocol, so you can control compatible devices manually or with AI function calling.
+
+> [!IMPORTANT]
+> **Function calling is essential for the intended AI-controlled experience.** Enable it in SillyTavern, and use a Chat Completion provider and model that support tools. Tool calling lets the model request a typed `intiface_device_control` operation instead of guessing chat syntax from a character card or lorebook. Legacy text commands remain available as a compatibility fallback, but they are more fragile, can be misread by the model, and add unnecessary prompt text.
 
 This repository is an English translation and Buttplug library update derived from [Enclave0775's original Intiface Central SillyTavern plugin](https://github.com/Enclave0775/Intiface_Central-Sillytavern-plugin). The user-facing text, documentation, and world-info assets have been translated into English, and the integration has been updated for the current Buttplug JS client API.
 
@@ -46,8 +49,8 @@ Which of these a device actually has is decided by the device itself, not by thi
 
 *   **Connect to Intiface Central:** Easily connect to your toys via the Buttplug protocol, powered by Intiface.
 *   **Manual Control:** Simple sliders and input fields in the UI allow you to manually control the vibration intensity, oscillation, rotation, linear position, and movement duration of your connected device.
-*   **Function Calling Control:** When SillyTavern function calling is enabled, the model can see the native `intiface_device_control` tool and control a connected device without embedding command syntax in character cards or lorebooks. Calls made before a device is connected return a clear error.
-*   **Chat-Driven Control:** Automate the experience by sending commands directly through the SillyTavern chat. The extension scans the latest message (both AI and User) for specific commands to adjust the device's functions.
+*   **Function Calling Control (recommended and essential for AI control):** The model uses the native `intiface_device_control` tool to connect, scan for hardware, request vibration, oscillation, rotation, linear movement, patterns, or an immediate stop. The tool is always advertised to compatible agents, even before a connection exists. This avoids character/lorebook syntax and validates the arguments before device output changes.
+*   **Legacy Chat-Driven Control:** As a compatibility fallback, the extension can scan chat messages for text commands. This mode remains useful for manual scripted playback, but it should not be the primary way to teach a model device control.
 *   **Sequential Execution & Reading Pace:** When multiple commands are present in a message, they are executed in sequence. The extension simulates a "reading speed" to delay the execution of subsequent commands based on the distance between them in the text, creating a natural flow synced with the text.
 *   **Visual Highlights:**
     *   **Reading Highlight (Yellow):** A "karaoke-style" highlight scans through the text to visualize the simulated reading progress.
@@ -72,7 +75,7 @@ Which of these a device actually has is decided by the device itself, not by thi
 1.  **Start Intiface Central:** Launch Intiface Central and start the server. This opens a WebSocket server at `ws://127.0.0.1:12345`, which the extension connects to.
 2.  **Open SillyTavern:** Navigate to your SillyTavern instance.
 3.  **Connect the Extension:**
-    *   You will see a new electrocardiogram icon in the top-right menu. Click it to open the control panel.
+    *   Open SillyTavern's **Extensions** settings and expand **Intiface Central**.
     *   Click the **Connect** button. The status should change to "Connected".
     *   The extension will automatically scan for and list connected devices.
 4.  **Settings:**
@@ -83,12 +86,16 @@ Which of these a device actually has is decided by the device itself, not by thi
     *   **Reading Speed:** Set the speed (chars/second) for the reading highlight simulation. Default is 20.
     *   **Developer Mode:** Check this to show all control sliders regardless of device capabilities.
     *   **Colors:** Customize the highlight colors for reading and commands.
-5.  **Control Your Device:**
+5.  **Enable AI Tool Calling:**
+    *   In **AI Response Configuration**, enable **Enable function calling**.
+    *   Use a Chat Completion provider and a model with tool/function-calling support. Text Completion and models without tool support cannot use the Intiface tool.
+    *   Run `/tools-list` in chat to confirm that `intiface_device_control` is registered. If it is missing, reload after enabling the extension or check the browser console for an import/initialization error.
+6.  **Control Your Device:**
     *   **Manual Control:** Drag the sliders to set the vibration, oscillation, and linear position.
-    *   **Function Calling:** Enable **Enable function calling** in SillyTavern's AI Response Configuration. While an Intiface device is connected, the model can use the `intiface_device_control` tool to start vibration, oscillation, rotation, linear movement, patterns, or stop all output.
-    *   **Chat Control:** Send a message in the chat containing specific commands.
+    *   **Function Calling (primary):** Ask naturally for device behavior. The model calls `intiface_device_control`; it can `connect` using the address configured in the extension (or an explicit `server_address`), `scan` for hardware, and then control discovered capabilities.
+    *   **Legacy Chat Control (fallback):** Send a message containing a documented text command. Prefer function calling for model-generated device control.
 
-Function calling requires a Chat Completion provider and model that support tools. The tool is advertised whenever the extension is loaded; it checks the connection and hardware capabilities when invoked. SillyTavern's configured tool recursion limit still applies. Existing command syntax remains supported for setups that do not use function calling.
+The tool is advertised whenever the extension is loaded, including before the Intiface connection or device discovery succeeds. Agents can call `connect` and `scan` at any time; movement operations check the connection, discovered device, hardware capabilities, argument ranges, and configured safety limits when invoked. SillyTavern's configured tool recursion limit still applies. If a model only has access to `GenerateImage` or reports no Intiface tool, function calling is not usable yet: verify the setting, provider/model, extension load, and `/tools-list` output before relying on natural-language device control.
 
 ## Chat Command Formats
 

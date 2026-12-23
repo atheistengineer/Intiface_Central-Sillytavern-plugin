@@ -146,21 +146,6 @@ function clampLinearDuration(value) {
   return Math.max(MIN_LINEAR_DURATION_MS, Math.min(MAX_LINEAR_DURATION_MS, Math.round(dur)))
 }
 
-function clickHandlerHack() {
-  try {
-    const element = document.querySelector("#extensions-settings-button .drawer-toggle")
-    if (element) {
-      const events = $._data(element, "events")
-      if (events && events.click && events.click[0]) {
-        const doNavbarIconClick = events.click[0].handler
-        $("#intiface-connect-button .drawer-toggle").on("click", doNavbarIconClick)
-      }
-    }
-  } catch (error) {
-    console.error(`${NAME}: Failed to apply click handler hack.`, error)
-  }
-}
-
 function updateStatus(status, isError = false) {
   const statusPanel = $("#intiface-status-panel")
   statusPanel.text(`Status: ${status}`)
@@ -188,7 +173,7 @@ function updateButtonStates(isConnected) {
   
   const isStatic = $("#intiface-static-icon-checkbox").is(":checked");
   const shouldFlash = isConnected && !isStatic;
-  $("#intiface-connect-button .drawer-icon").toggleClass("flashing-icon", shouldFlash)
+  $("#intiface-connect-button .inline-drawer-icon").toggleClass("flashing-icon", shouldFlash)
 }
 
 function initializeClient() {
@@ -197,16 +182,32 @@ function initializeClient() {
     client.addListener("deviceremoved", handleDeviceRemoved);
 }
 
-async function connect() {
+async function connect(serverAddress = null) {
   try {
-    const serverIp = $("#intiface-ip-input").val()
+    if (client?.connected) {
+      updateStatus("Already connected.")
+      return
+    }
+    if (!buttplug) {
+      throw new Error("Buttplug is still loading. Try again in a moment.")
+    }
+
+    const serverIp = String(serverAddress ?? $("#intiface-ip-input").val() ?? "").trim()
+    if (!serverIp) {
+      throw new Error("Enter an Intiface Central host and port.")
+    }
     const serverUrl = `ws://${serverIp}`
+    if (serverIp.startsWith("ws://") || serverIp.startsWith("wss://")) {
+      connector = new buttplug.ButtplugBrowserWebsocketClientConnector(serverIp)
+    } else {
+      connector = new buttplug.ButtplugBrowserWebsocketClientConnector(serverUrl)
+    }
+    $("#intiface-ip-input").val(serverIp)
     localStorage.setItem("intiface-server-ip", serverIp) // Save on connect
     
     // Re-initialize client to ensure fresh state and listeners
     initializeClient();
     
-    connector = new buttplug.ButtplugBrowserWebsocketClientConnector(serverUrl)
     updateStatus("Connecting...")
     await client.connect(connector)
     updateStatus("Connected")
@@ -217,6 +218,7 @@ async function connect() {
     // Observer is already running, no need to start interval
   } catch (e) {
     updateStatus(`Error connecting: ${e.message}`, true)
+    throw e
   }
 }
 
@@ -1723,6 +1725,13 @@ function handleLinearSpeed(startPos, endPos, startDur, endDur, steps) {
 
 async function executeDeviceToolCommand(operation, args) {
     switch (operation) {
+        case "connect":
+            await connect(args.server_address)
+            return
+        case "scan":
+            await client.startScanning()
+            updateStatus("Scanning for devices...")
+            return
         case "vibrate":
             if (args.pattern !== undefined) {
                 await handleMultiVibrate(args)
@@ -1770,6 +1779,7 @@ function registerIntifaceFunctionTool() {
         minimumDuration: MIN_LINEAR_DURATION_MS,
         maximumDuration: MAX_LINEAR_DURATION_MS,
         isAvailable: () => Boolean(client?.connected && device),
+        isConnected: () => Boolean(client?.connected),
         supports: (operation) => {
             if (operation === "vibrate") return deviceSupportsOutput(buttplug.OutputType.Vibrate)
             if (operation === "oscillate") return deviceSupportsOutput(buttplug.OutputType.Oscillate)
@@ -1793,7 +1803,11 @@ async function toggleConnection() {
   if (client.connected) {
     await disconnect()
   } else {
-    await connect()
+    try {
+      await connect()
+    } catch (e) {
+      console.error(`${NAME}: Connection failed.`, e)
+    }
   }
 }
 
@@ -1973,9 +1987,12 @@ $(async () => {
     // Connector is now created dynamically in connect()
 
     const template = await renderExtensionTemplateAsync(`third-party/${extensionName}`, "settings")
-    $("#extensions-settings-button").after(template)
-
-    clickHandlerHack()
+    const extensionSettings = $("#extensions_settings2")
+    if (extensionSettings.length) {
+      extensionSettings.append(template)
+    } else {
+      $("#extensions-settings-button").after(template)
+    }
 
     $("#intiface-connect-action-button").on("click", toggleConnection)
     $("#intiface-start-timer-button").on("click", startTimer)

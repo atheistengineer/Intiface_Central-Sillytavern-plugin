@@ -1,19 +1,22 @@
-<div id="intiface-connect-button" class="drawer">
-    <div class="drawer-toggle drawer-header">
-        <div class="drawer-icon fa-solid fa-heart-pulse fa-fw closedIcon" title="Intiface Connect"></div>
-    </div>
-    <div class="drawer-content closedDrawer">
-        <div class="flex-container alignitemscenter">
-            <h3 class="margin0 flex1">
-                <span>Intiface Connect</span>
+<div id="intiface-connect-button" class="extension_container">
+    <div class="inline-drawer">
+        <div class="inline-drawer-toggle inline-drawer-header">
+            <b>Intiface Central</b>
+            <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+        </div>
+        <div class="inline-drawer-content">
+            <div class="flex-container alignitemscenter">
+                <span>Tool calling is the essential control path for AI-driven device interaction.</span>
                 <a href="https://intiface.com/" class="notes-link" target="_blank">
                     <span class="fa-solid fa-circle-question note-link-span"></span>
                 </a>
-            </h3>
-        </div>
-        <div id="intiface-status-panel" class="intiface-status disconnected">
-            Status: Disconnected
-        </div>
+            </div>
+            <div class="intiface-tool-note">
+                Enable <b>Enable function calling</b> in SillyTavern's AI Response Configuration and use a Chat Completion provider and model that support tools. Legacy text commands remain available as a fallback.
+            </div>
+            <div id="intiface-status-panel" class="intiface-status disconnected">
+                Status: Disconnected
+            </div>
         <div id="intiface-countdown-panel" style="display: none; margin-top: 5px;"></div>
         <div class="flex-container alignitemscenter" style="margin-top: 10px;">
             <input type="text" id="intiface-ip-input" class="text_pole" value="127.0.0.1:12345" placeholder="127.0.0.1:12345" style="flex-grow: 1;">
@@ -119,6 +122,7 @@
             <hr>
             <p><b>Author:</b> atheistengineer</p>
             
+        </div>
         </div>
     </div>
 </div>

@@ -12,6 +12,7 @@ function createTool(overrides = {}) {
     }
     const state = {
         available: true,
+        connected: true,
         supported: true,
     }
 
@@ -24,6 +25,7 @@ function createTool(overrides = {}) {
         minimumDuration: 100,
         maximumDuration: 60000,
         isAvailable: () => state.available,
+        isConnected: () => state.connected,
         supports: () => state.supported,
         stopActions: () => calls.stopActions++,
         stopAll: async () => calls.stopAll++,
@@ -55,6 +57,34 @@ test("valid vibration starts only after validation", async () => {
     ])
 })
 
+test("connect is always executable without an existing connection", async () => {
+    const { tool, calls, state } = createTool()
+    state.available = false
+    state.connected = false
+
+    const result = JSON.parse(await tool.action({ operation: "connect", server_address: "127.0.0.1:12345" }))
+
+    assert.equal(result.ok, true)
+    assert.equal(calls.stopActions, 0)
+    assert.deepEqual(calls.execute, [
+        {
+            operation: "connect",
+            args: { operation: "connect", server_address: "127.0.0.1:12345" },
+        },
+    ])
+})
+
+test("scan requires a server connection but not a discovered device", async () => {
+    const { tool, calls, state } = createTool()
+    state.available = false
+
+    const result = JSON.parse(await tool.action({ operation: "scan" }))
+
+    assert.equal(result.ok, true)
+    assert.equal(calls.stopActions, 0)
+    assert.deepEqual(calls.execute, [{ operation: "scan", args: { operation: "scan" } }])
+})
+
 test("invalid arguments do not interrupt an active command", async () => {
     const { tool, calls } = createTool()
 
@@ -80,6 +110,7 @@ test("unsupported operations are rejected before stopping active output", async 
 test("disconnected execution returns a clear error without stopping active output", async () => {
     const { tool, calls, state } = createTool()
     state.available = false
+    state.connected = false
 
     await assert.rejects(tool.action({ operation: "vibrate", intensity: 25 }), /not connected/)
 
@@ -87,8 +118,19 @@ test("disconnected execution returns a clear error without stopping active outpu
     assert.deepEqual(calls.execute, [])
 })
 
+test("scan reports a clear error while disconnected", async () => {
+    const { tool, calls, state } = createTool()
+    state.connected = false
+
+    await assert.rejects(tool.action({ operation: "scan" }), /not connected/)
+
+    assert.equal(calls.stopActions, 0)
+    assert.deepEqual(calls.execute, [])
+})
+
 test("stop uses the emergency stop path", async () => {
-    const { tool, calls } = createTool()
+    const { tool, calls, state } = createTool()
+    state.available = false
 
     const result = JSON.parse(await tool.action({ operation: "stop" }))
 

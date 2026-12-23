@@ -78,8 +78,13 @@ function createToolSchema(minimumDuration, maximumDuration) {
         properties: {
             operation: {
                 type: "string",
-                enum: ["stop", "vibrate", "oscillate", "rotate", "linear", "linear_speed", "linear_pattern"],
+                enum: ["connect", "scan", "stop", "vibrate", "oscillate", "rotate", "linear", "linear_speed", "linear_pattern"],
                 description: "The device operation to perform.",
+            },
+            server_address: {
+                type: "string",
+                minLength: 1,
+                description: "Intiface Central WebSocket host and port for connect, such as 127.0.0.1:12345. The configured address is used when omitted.",
             },
             intensity: {
                 ...percent,
@@ -198,6 +203,12 @@ function validateArguments(args, minimumDuration, maximumDuration) {
     }
 
     switch (operation) {
+        case "connect":
+            if (args.server_address !== undefined && (typeof args.server_address !== "string" || !args.server_address.trim())) {
+                throw new Error('"server_address" must be a non-empty string.')
+            }
+            return
+        case "scan":
         case "stop":
             return
         case "vibrate":
@@ -260,6 +271,7 @@ export function registerIntifaceDeviceTool({
     minimumDuration,
     maximumDuration,
     isAvailable,
+    isConnected,
     supports,
     stopActions,
     stopAll,
@@ -277,6 +289,7 @@ export function registerIntifaceDeviceTool({
         displayName: "Control Intiface Device",
         description: [
             "Control the connected Intiface Central device when the conversation explicitly calls for physical device feedback.",
+            "Use connect to connect to Intiface Central, then scan to request device discovery.",
             "Use stop to halt all output immediately.",
             "For vibration, oscillation, and rotation, provide intensity or a pattern with interval and optional loop.",
             "For linear movement, provide start_position, end_position, and duration, or provide a linear_pattern with segments.",
@@ -285,15 +298,27 @@ export function registerIntifaceDeviceTool({
         parameters: createToolSchema(minimumDuration, maximumDuration),
         action: async (args) => {
             validateArguments(args, minimumDuration, maximumDuration)
-            if (!isAvailable()) {
-                throw new Error("Intiface Central is not connected to a device.")
+
+            if (args.operation === "connect") {
+                await execute(args.operation, args)
+                return JSON.stringify({ ok: true, operation: "connect", message: "Connected to Intiface Central and started scanning." })
             }
-            if (args.operation !== "stop" && !supports(args.operation)) {
-                throw new Error(`The connected device does not support the "${args.operation}" operation.`)
+            if (!isConnected()) {
+                throw new Error("Intiface Central is not connected.")
+            }
+            if (args.operation === "scan") {
+                await execute(args.operation, args)
+                return JSON.stringify({ ok: true, operation: "scan", message: "Device scan started." })
             }
             if (args.operation === "stop") {
                 await stopAll()
                 return JSON.stringify({ ok: true, operation: "stop", message: "All device output and active patterns were stopped." })
+            }
+            if (!isAvailable()) {
+                throw new Error("Intiface Central is not connected to a device.")
+            }
+            if (!supports(args.operation)) {
+                throw new Error(`The connected device does not support the "${args.operation}" operation.`)
             }
 
             stopActions()

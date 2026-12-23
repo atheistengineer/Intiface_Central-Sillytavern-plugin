@@ -46,7 +46,7 @@ Which of these a device actually has is decided by the device itself, not by thi
 
 *   **Connect to Intiface Central:** Easily connect to your toys via the Buttplug protocol, powered by Intiface.
 *   **Manual Control:** Simple sliders and input fields in the UI allow you to manually control the vibration intensity, oscillation, rotation, linear position, and movement duration of your connected device.
-*   **Function Calling Control:** When SillyTavern function calling is enabled, the model can control a connected device through the native `intiface_device_control` tool without embedding command syntax in character cards or lorebooks.
+*   **Function Calling Control:** When SillyTavern function calling is enabled, the model can see the native `intiface_device_control` tool and control a connected device without embedding command syntax in character cards or lorebooks. Calls made before a device is connected return a clear error.
 *   **Chat-Driven Control:** Automate the experience by sending commands directly through the SillyTavern chat. The extension scans the latest message (both AI and User) for specific commands to adjust the device's functions.
 *   **Sequential Execution & Reading Pace:** When multiple commands are present in a message, they are executed in sequence. The extension simulates a "reading speed" to delay the execution of subsequent commands based on the distance between them in the text, creating a natural flow synced with the text.
 *   **Visual Highlights:**
@@ -88,7 +88,7 @@ Which of these a device actually has is decided by the device itself, not by thi
     *   **Function Calling:** Enable **Enable function calling** in SillyTavern's AI Response Configuration. While an Intiface device is connected, the model can use the `intiface_device_control` tool to start vibration, oscillation, rotation, linear movement, patterns, or stop all output.
     *   **Chat Control:** Send a message in the chat containing specific commands.
 
-Function calling requires a Chat Completion provider and model that support tools. The extension only advertises its tool while connected to a device, and SillyTavern's configured tool recursion limit still applies. Existing command syntax remains supported for setups that do not use function calling.
+Function calling requires a Chat Completion provider and model that support tools. The tool is advertised whenever the extension is loaded; it checks the connection and hardware capabilities when invoked. SillyTavern's configured tool recursion limit still applies. Existing command syntax remains supported for setups that do not use function calling.
 
 ## Chat Command Formats
 

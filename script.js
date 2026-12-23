@@ -1783,6 +1783,8 @@ function registerIntifaceFunctionTool() {
     })
 }
 
+registerIntifaceFunctionTool()
+
 // -------------------------------------------------------------------------
 // INITIALIZATION
 // -------------------------------------------------------------------------
@@ -2175,8 +2177,6 @@ $(async () => {
     }
     
     initColorPickers();
-
-    registerIntifaceFunctionTool()
 
     updateButtonStates(client.connected)
     updateStatus("Disconnected")

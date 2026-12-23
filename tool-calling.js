@@ -302,6 +302,5 @@ export function registerIntifaceDeviceTool({
         },
         formatMessage: ({ operation }) =>
             operation === "stop" ? "Stopping Intiface device output..." : `Controlling Intiface device: ${operation}...`,
-        shouldRegister: isAvailable,
     })
 }

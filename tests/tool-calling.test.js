@@ -36,13 +36,11 @@ function createTool(overrides = {}) {
 }
 
 test("registers the Intiface tool with a structured schema", () => {
-    const { tool, state } = createTool()
+    const { tool } = createTool()
 
     assert.equal(tool.name, INTIFACE_FUNCTION_TOOL_NAME)
     assert.deepEqual(tool.parameters.required, ["operation"])
-    assert.equal(tool.shouldRegister(), true)
-    state.available = false
-    assert.equal(tool.shouldRegister(), false)
+    assert.equal(tool.shouldRegister, undefined)
 })
 
 test("valid vibration starts only after validation", async () => {
@@ -74,6 +72,16 @@ test("unsupported operations are rejected before stopping active output", async 
     state.supported = false
 
     await assert.rejects(tool.action({ operation: "linear", start_position: 10, end_position: 90, duration: 1000 }), /does not support/)
+
+    assert.equal(calls.stopActions, 0)
+    assert.deepEqual(calls.execute, [])
+})
+
+test("disconnected execution returns a clear error without stopping active output", async () => {
+    const { tool, calls, state } = createTool()
+    state.available = false
+
+    await assert.rejects(tool.action({ operation: "vibrate", intensity: 25 }), /not connected/)
 
     assert.equal(calls.stopActions, 0)
     assert.deepEqual(calls.execute, [])

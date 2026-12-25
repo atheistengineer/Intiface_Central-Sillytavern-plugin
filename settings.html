@@ -6,13 +6,23 @@
         </div>
         <div class="inline-drawer-content">
             <div class="flex-container alignitemscenter">
-                <span>Tool calling is the essential control path for AI-driven device interaction.</span>
+                <span>Choose how AI-driven device interaction is controlled.</span>
                 <a href="https://intiface.com/" class="notes-link" target="_blank">
                     <span class="fa-solid fa-circle-question note-link-span"></span>
                 </a>
             </div>
             <div class="intiface-tool-note">
-                Enable <b>Enable function calling</b> in SillyTavern's AI Response Configuration and use a Chat Completion provider and model that support tools. Legacy text commands remain available as a fallback.
+                Character tool calling requires <b>Enable function calling</b> and a compatible Chat Completion provider. Chat analysis uses the currently configured generation API and sends recent chat text to it.
+            </div>
+            <label for="intiface-control-mode">AI control mode</label>
+            <select id="intiface-control-mode" class="text_pole">
+                <option value="tool">Character tool calling</option>
+                <option value="analysis">Subagent chat analysis</option>
+            </select>
+            <div id="intiface-analysis-options" style="display: none;">
+                <label for="intiface-analysis-instructions">Subagent instructions</label>
+                <textarea id="intiface-analysis-instructions" class="text_pole" rows="5"></textarea>
+                <small>Analyzes up to eight recent user and character messages after each completed message. This makes additional requests to your configured API.</small>
             </div>
             <div id="intiface-status-panel" class="intiface-status disconnected">
                 Status: Disconnected

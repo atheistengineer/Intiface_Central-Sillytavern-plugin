@@ -3,12 +3,13 @@ import { readFileSync } from "node:fs"
 import test from "node:test"
 import vm from "node:vm"
 import * as buttplug from "buttplug"
-import { registerIntifaceDeviceTool } from "../tool-calling.js"
+import { createIntifaceDeviceAction, registerIntifaceDeviceTool, validateIntifaceArguments } from "../tool-calling.js"
 
 function createHarness(supported = true) {
     const elements = new Map()
     const timers = new Map()
     const outputs = []
+    const storage = new Map()
     let timerId = 0
     let tool
 
@@ -24,6 +25,7 @@ function createHarness(supported = true) {
                 append(child) { this.children.push(child); return this },
                 empty() { this.children = []; return this },
                 on(event, handler) { this.handlers[event] = handler; return this },
+                trigger() { return this },
                 is() { return false },
                 hide() { return this },
                 show() { return this },
@@ -54,6 +56,9 @@ function createHarness(supported = true) {
     const context = vm.createContext({
         window: { $, SillyTavern: { getContext: () => ({ registerFunctionTool: (value) => { tool = value } }) } },
         registerIntifaceDeviceTool,
+        createIntifaceDeviceAction,
+        validateIntifaceArguments,
+        localStorage: { getItem: (key) => storage.get(key) ?? null },
         console,
         setTimeout: (callback) => { const id = ++timerId; timers.set(id, callback); return id },
         clearTimeout: (id) => timers.delete(id),
@@ -65,10 +70,62 @@ function createHarness(supported = true) {
         buttplug = injectedButtplug;
         client = { connected: true };
         device = injectedDevice;
-        globalThis.testApi = { handleDeviceAdded, executeCommand, stopActions, stopAllNow, REGEX_PATTERNS };
+        globalThis.testApi = { handleDeviceAdded, executeCommand, executeAnalysisDeviceCommand, handleLinearPattern, stopActions, stopAllNow, REGEX_PATTERNS, getClient: () => client };
     `, Object.assign(context, { injectedButtplug: buttplug, injectedDevice: mockDevice }))
-    return { api: context.testApi, tool, element, elements, mockDevice, outputs, timers }
+    return { api: context.testApi, tool, element, elements, mockDevice, outputs, timers, storage }
 }
+
+test("analysis mode prevents character tool calls", () => {
+    const { tool, storage } = createHarness()
+    assert.equal(tool.shouldRegister(), true)
+    storage.set("intiface-control-mode", "analysis")
+    assert.equal(tool.shouldRegister(), false)
+    assert.throws(() => tool.action({ operation: "stop" }), /configured for chat analysis/)
+})
+
+test("analysis validates before stopping output and discards results invalidated during stop", async () => {
+    const { api, outputs } = createHarness()
+    let finishStop
+    let stops = 0
+    api.getClient().stopAllDevices = () => {
+        stops++
+        return new Promise((resolve) => { finishStop = resolve })
+    }
+    await assert.rejects(api.executeAnalysisDeviceCommand({ operation: "constrict", pattern: [101], interval: 1000, loop: 1 }, () => true), /between/)
+    assert.equal(stops, 0)
+    let current = true
+    const pending = api.executeAnalysisDeviceCommand({ operation: "constrict", pattern: [30], interval: 1000, loop: 1 }, () => current)
+    current = false
+    finishStop()
+    await pending
+    assert.equal(stops, 1)
+    assert.equal(outputs.length, 0)
+})
+
+test("a linear pattern plays exactly the requested number of movements", async () => {
+    const { api, outputs, timers } = createHarness()
+    api.handleLinearPattern({ segments: [{ start: 0, end: 100, durations: [1000], loop: 1 }] })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(outputs.length, 1)
+    const [id, callback] = [...timers.entries()][0]
+    timers.delete(id)
+    await callback()
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(outputs.length, 1)
+    assert.equal(timers.size, 0)
+})
+
+test("stopping an in-flight vibration does not schedule another step", async () => {
+    const { api, tool, mockDevice, timers } = createHarness()
+    let finishOutput
+    mockDevice.hasOutput = (type) => type === buttplug.OutputType.Vibrate
+    mockDevice.runOutput = () => new Promise((resolve) => { finishOutput = resolve })
+    const pending = tool.action({ operation: "vibrate", pattern: [40], interval: 1000, loop: 1 })
+    api.stopActions()
+    finishOutput()
+    await pending
+    assert.equal(timers.size, 0)
+})
 
 test("constrict control is shown only when supported and manual output respects the limit", async () => {
     const harness = createHarness()

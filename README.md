@@ -15,10 +15,11 @@ The original implementation and authorship belong to **Enclave0775**. Translatio
 
 ### What the model can control
 
-While the extension is connected, the text in the chat is treated as device commands — that includes the model's replies, your own messages, character cards, lorebooks, regex scripts, and anything pasted or quoted into the chat. Anything that can write text into the chat can therefore also drive your device. Four device functions are supported:
+While the extension is connected, the text in the chat is treated as device commands — that includes the model's replies, your own messages, character cards, lorebooks, regex scripts, and anything pasted or quoted into the chat. Anything that can write text into the chat can therefore also drive your device. Five device functions are supported:
 
 *   **Vibrate** — 0–100% intensity, on one or two motors, plus scripted vibration patterns.
 *   **Oscillate** — 0–100% intensity, plus scripted patterns.
+*   **Constrict** — 0–100% intensity, plus scripted patterns.
 *   **Rotate** — 0–100% rotation speed, clockwise by default (a pattern can pass `"clockwise": false` to reverse it).
 *   **Linear (stroking)** — position 0–100% and stroke duration/speed, including speed ramps and looping multi-segment patterns.
 
@@ -28,13 +29,13 @@ Which of these a device actually has is decided by the device itself, not by thi
 
 *   Commands run immediately, with no confirmation prompt, and are queued and repeated while **Loop Patterns** is enabled — a device can start, change intensity, or keep running longer than you intended, including while you are away from the screen.
 *   Intensity and timing come from text, not from you: a prompt injection, an unexpected generation, or a pasted/quoted message can produce a value you did not ask for (up to the configured maximum, 100% by default).
-*   Devices differ a lot in how they behave at a given intensity — start with **Max Vibrate 1 / 2** and **Max Oscillate** set low.
+*   Devices differ a lot in how they behave at a given intensity — start with the applicable maximum intensity settings low.
 *   This software is provided as-is, without warranty of any kind. You use it at your own risk.
 
 ### How to stop the device immediately
 
 1.  Press **Stop All** in the control panel — one click zeroes every connected device, cancels running patterns, queued commands and the reading animation, and unchecks **Loop Patterns**. The connection stays open, so the next chat message works normally.
-2.  Press **Stop Vibrate** / **Stop Oscillate** / **Stop Stroking** on a specific device card. On purpose, these also pause the playlist/queue, so stopping mid-playback really stops everything — press **Resume** to continue or **Restart** to start over. **Stop Stroking** only cancels the next stroke, so a stroker stops where it currently is.
+2.  Press **Stop Vibrate** / **Stop Oscillate** / **Stop Constrict** / **Stop Rotate** / **Stop Stroking** on the device card. These also pause the playlist/queue — press **Resume** to continue or **Restart** to start over. **Stop Stroking** only cancels the next stroke, so a stroker stops where it currently is.
 3.  Press **Disconnect** in the control panel — it sends *Stop All Devices* to Intiface, clears the command queue and stops every queued and looping command.
 4.  In Intiface Central, stop the engine (it ends the server session and stops all device output), or use the sliders / stop controls in its Devices tab.
 5.  Use the physical power button on the device, or take it off / unplug it.
@@ -42,14 +43,14 @@ Which of these a device actually has is decided by the device itself, not by thi
 ### Recommended habits
 
 *   Set a **Safety Timer** (auto-disconnect after N minutes) and press **Start Timer** every session — when it runs out the extension disconnects and stops everything.
-*   Keep **Max Vibrate 1 / 2**, **Max Oscillate** and **Max Rotate** in *Settings* below 100%, so no command can exceed the ceiling you chose.
+*   Keep **Max Vibrate 1 / 2**, **Max Oscillate**, **Max Constrict** and **Max Rotate** in *Settings* below 100%.
 *   Uncheck **Loop Patterns** when you leave, and disconnect before switching chats or characters.
 
 ## Features
 
 *   **Connect to Intiface Central:** Easily connect to your toys via the Buttplug protocol, powered by Intiface.
-*   **Manual Control:** Simple sliders and input fields in the UI allow you to manually control the vibration intensity, oscillation, rotation, linear position, and movement duration of your connected device.
-*   **Function Calling Control (recommended and essential for AI control):** The model uses the native `intiface_device_control` tool to connect, scan for hardware, request vibration, oscillation, rotation, linear movement, patterns, or an immediate stop. The tool is always advertised to compatible agents, even before a connection exists. This avoids character/lorebook syntax and validates the arguments before device output changes.
+*   **Manual Control:** Sliders and input fields control vibration, oscillation, constriction, rotation, linear position, and movement duration when supported.
+*   **Function Calling Control (recommended and essential for AI control):** The model uses the native `intiface_device_control` tool to connect, scan for hardware, request vibration, oscillation, constriction, rotation, linear movement, patterns, or an immediate stop. The tool is always advertised to compatible agents, even before a connection exists. This avoids character/lorebook syntax and validates the arguments before device output changes.
 *   **Legacy Chat-Driven Control:** As a compatibility fallback, the extension can scan chat messages for text commands. This mode remains useful for manual scripted playback, but it should not be the primary way to teach a model device control.
 *   **Sequential Execution & Reading Pace:** When multiple commands are present in a message, they are executed in sequence. The extension simulates a "reading speed" to delay the execution of subsequent commands based on the distance between them in the text, creating a natural flow synced with the text.
 *   **Visual Highlights:**
@@ -91,15 +92,17 @@ Which of these a device actually has is decided by the device itself, not by thi
     *   Use a Chat Completion provider and a model with tool/function-calling support. Text Completion and models without tool support cannot use the Intiface tool.
     *   Run `/tools-list` in chat to confirm that `intiface_device_control` is registered. If it is missing, reload after enabling the extension or check the browser console for an import/initialization error.
 6.  **Control Your Device:**
-    *   **Manual Control:** Drag the sliders to set the vibration, oscillation, and linear position.
+    *   **Manual Control:** Drag the sliders for the supported device outputs.
     *   **Function Calling (primary):** Ask naturally for device behavior. The model calls `intiface_device_control`; it can `connect` using the address configured in the extension (or an explicit `server_address`), `scan` for hardware, and then control discovered capabilities.
     *   **Legacy Chat Control (fallback):** Send a message containing a documented text command. Prefer function calling for model-generated device control.
 
 The tool is advertised whenever the extension is loaded, including before the Intiface connection or device discovery succeeds. Agents can call `connect` and `scan` at any time; movement operations check the connection, discovered device, hardware capabilities, argument ranges, and configured safety limits when invoked. SillyTavern's configured tool recursion limit still applies. If a model only has access to `GenerateImage` or reports no Intiface tool, function calling is not usable yet: verify the setting, provider/model, extension load, and `/tools-list` output before relying on natural-language device control.
 
+The Constrict slider appears only when Intiface reports a `Constrict` output for the connected device. If it is absent after reconnecting, check the device's reported features in Intiface Central; a hardware capability that Intiface does not expose cannot be controlled by this extension.
+
 ## Chat Command Formats
 
-The extension supports multiple commands, including `VIBRATE`, `OSCILLATE`, `ROTATE`, `LINEAR`, `LINEAR_SPEED`, and `LINEAR_PATTERN`.
+The extension supports multiple commands, including `VIBRATE`, `OSCILLATE`, `CONSTRICT`, `ROTATE`, `LINEAR`, `LINEAR_SPEED`, and `LINEAR_PATTERN`.
 
 ### Vibrate Command
 
@@ -125,6 +128,13 @@ To control the oscillation, your message must contain an `"OSCILLATE"` key.
 **Example (Pattern):**
 
 `"OSCILLATE": {"pattern": [20, 40, 20, 40, 30, 100], "interval": [2000, 3000]}`
+
+### Constrict Command
+
+Use `"CONSTRICT": 30` for an immediate intensity, or
+`"CONSTRICT": {"pattern": [10, 30], "interval": 1000, "loop": 3}` for a pattern.
+The function tool uses the `constrict` operation with the same `intensity` or pattern fields.
+All paths respect **Max Constrict**.
 
 ### Rotate Command
 

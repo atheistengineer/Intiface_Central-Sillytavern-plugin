@@ -2,7 +2,7 @@
 
 import { renderExtensionTemplateAsync } from "../../../extensions.js"
 import { createIntifaceDeviceAction, registerIntifaceDeviceTool, validateIntifaceArguments } from "./tool-calling.js"
-import { createChatAnalyzer, DEFAULT_ANALYSIS_INSTRUCTIONS } from "./chat-analysis.js"
+import { createAnalysisTraceBuffer, createChatAnalyzer, DEFAULT_ANALYSIS_INSTRUCTIONS } from "./chat-analysis.js"
 
 // @ts-ignore: Hack to suppress IDE errors
 const $ = window.$
@@ -321,7 +321,7 @@ function updatePlayPauseButtons(isPaused) {
 }
 
 async function disconnect() {
-  chatAnalyzer?.invalidate()
+  chatAnalyzer?.invalidate("Disconnected.")
   try {
     if (disconnectTimerId) {
       clearTimeout(disconnectTimerId)
@@ -382,7 +382,7 @@ function stopActions() {
  * Resume button) still works normally.
  */
 async function stopAllNow() {
-  chatAnalyzer?.invalidate()
+  chatAnalyzer?.invalidate("Stop All was pressed.")
   stopActions()
   resetQueueState()
 
@@ -801,7 +801,7 @@ async function handleDeviceAdded(newDevice) {
 }
 
 function handleDeviceRemoved() {
-    chatAnalyzer?.invalidate()
+    chatAnalyzer?.invalidate("Device was removed.")
   updateStatus("Device removed")
   device = null
   $("#intiface-devices").empty()
@@ -1947,9 +1947,10 @@ async function executeAnalysisDeviceCommand(command, isCurrent) {
         validateIntifaceArguments(command, MIN_LINEAR_DURATION_MS, MAX_LINEAR_DURATION_MS)
         stopActions()
         await client.stopAllDevices()
-        if (!isCurrent()) return
+        if (!isCurrent()) return false
     }
     await deviceAction(command)
+    return true
 }
 
 function registerIntifaceFunctionTool() {
@@ -2176,11 +2177,16 @@ $(async () => {
     $("#intiface-stop-all-button").on("click", stopAllNow)
 
     $("#intiface-control-mode").val(isAnalysisEnabled() ? "analysis" : "tool")
-    $("#intiface-analysis-instructions").val(localStorage.getItem("intiface-analysis-instructions") ?? DEFAULT_ANALYSIS_INSTRUCTIONS)
+    const previousDefaultInstructions = "Consider the recent conversation and choose a subtle device pattern that fits its mood. Do nothing for ordinary conversation or when device feedback is not appropriate. Stop when the conversation asks to stop."
+    const savedInstructions = localStorage.getItem("intiface-analysis-instructions")
+    if (savedInstructions === previousDefaultInstructions) {
+      localStorage.setItem("intiface-analysis-instructions", DEFAULT_ANALYSIS_INSTRUCTIONS)
+    }
+    $("#intiface-analysis-instructions").val(savedInstructions === null || savedInstructions === previousDefaultInstructions ? DEFAULT_ANALYSIS_INSTRUCTIONS : savedInstructions)
     $("#intiface-analysis-options").toggle(isAnalysisEnabled())
     $("#intiface-control-mode").on("change", function () {
       localStorage.setItem("intiface-control-mode", $(this).val())
-      chatAnalyzer?.invalidate()
+      chatAnalyzer?.invalidate("Control mode changed.")
       if (client?.connected) void stopAllNow()
       else {
         stopActions()
@@ -2190,7 +2196,24 @@ $(async () => {
     })
     $("#intiface-analysis-instructions").on("input", function () {
       localStorage.setItem("intiface-analysis-instructions", $(this).val())
-      chatAnalyzer?.invalidate()
+      chatAnalyzer?.invalidate("Instructions changed.")
+    })
+    $("#intiface-analysis-reset-instructions").on("click", () => {
+      $("#intiface-analysis-instructions").val(DEFAULT_ANALYSIS_INSTRUCTIONS).trigger("input")
+    })
+
+    const traceBuffer = createAnalysisTraceBuffer((entries) => {
+      $("#intiface-analysis-debug-output").text(entries.length ? JSON.stringify(entries, null, 2) : "No diagnostics recorded.")
+    })
+    $("#intiface-analysis-debug").prop("checked", false).on("change", function () {
+      const enabled = $(this).is(":checked")
+      traceBuffer.setEnabled(enabled)
+      $("#intiface-analysis-debug-panel").toggle(enabled)
+    })
+    $("#intiface-analysis-clear").on("click", () => traceBuffer.clear())
+    $("#intiface-analysis-run").on("click", () => {
+      const chat = getContext().chat
+      void chatAnalyzer.analyze(Array.isArray(chat) ? chat.length - 1 : -1)
     })
 
     chatAnalyzer = createChatAnalyzer({
@@ -2200,6 +2223,7 @@ $(async () => {
       getDevice: () => client?.connected ? device : null,
       getSupportedOperations: () => ["vibrate", "oscillate", "constrict", "rotate", "linear_pattern"].filter(supportsDeviceOperation),
       execute: executeAnalysisDeviceCommand,
+      onTrace: (event) => traceBuffer.record(event),
       reportError: (error) => {
         console.error(`${NAME}: Chat analysis failed.`, error)
         updateStatus(`Chat analysis failed: ${error.message}`, true)
@@ -2212,13 +2236,16 @@ $(async () => {
       eventSource.on(eventTypes.CHARACTER_MESSAGE_RENDERED, (id, type) => {
         if (type !== "first_message") void chatAnalyzer.analyze(id)
       })
-      eventSource.on(eventTypes.CHAT_CHANGED, () => chatAnalyzer.invalidate())
+      eventSource.on(eventTypes.CHAT_CHANGED, () => {
+        chatAnalyzer.invalidate("Chat changed.")
+        traceBuffer.clear()
+      })
     } else {
       console.error(`${NAME}: Chat analysis is unavailable: required SillyTavern message events are missing.`)
       $("#intiface-control-mode option[value='analysis']").prop("disabled", true)
     }
     $("#intiface-devices").on("click input change", (event) => {
-      if (event.originalEvent) chatAnalyzer.invalidate()
+      if (event.originalEvent) chatAnalyzer.invalidate("Device controls were used.")
     })
 
     // Best-effort stop when the page is really going away (reload / close / navigation).

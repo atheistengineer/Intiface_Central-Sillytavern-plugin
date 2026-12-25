@@ -22,7 +22,22 @@
             <div id="intiface-analysis-options" style="display: none;">
                 <label for="intiface-analysis-instructions">Subagent instructions</label>
                 <textarea id="intiface-analysis-instructions" class="text_pole" rows="5"></textarea>
-                <small>Analyzes up to eight recent user and character messages after each completed message. This makes additional requests to your configured API.</small>
+                <div id="intiface-analysis-reset-instructions" class="menu_button">Restore default instructions</div>
+                <small>Analyzes up to six recent user and character messages after each completed message. This makes additional requests to your configured API.</small>
+                <div class="flex-container alignitemscenter" style="margin-top: 10px;">
+                    <label class="checkbox_label">
+                        <input type="checkbox" id="intiface-analysis-debug">
+                        Record analysis diagnostics
+                    </label>
+                </div>
+                <div id="intiface-analysis-debug-panel" style="display: none;">
+                    <small>Includes private chat text, instructions and model responses. Kept only in this page's memory; cleared when disabled, on chat change or reload.</small>
+                    <div class="flex-container" style="gap: 5px;">
+                        <div id="intiface-analysis-run" class="menu_button">Analyze latest now (may move device)</div>
+                        <div id="intiface-analysis-clear" class="menu_button">Clear diagnostics</div>
+                    </div>
+                    <pre id="intiface-analysis-debug-output" style="max-height: 300px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;"></pre>
+                </div>
             </div>
             <div id="intiface-status-panel" class="intiface-status disconnected">
                 Status: Disconnected

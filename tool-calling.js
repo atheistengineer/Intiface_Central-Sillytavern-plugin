@@ -78,7 +78,7 @@ function createToolSchema(minimumDuration, maximumDuration) {
         properties: {
             operation: {
                 type: "string",
-                enum: ["connect", "scan", "stop", "vibrate", "oscillate", "rotate", "linear", "linear_speed", "linear_pattern"],
+                enum: ["connect", "scan", "stop", "vibrate", "oscillate", "constrict", "rotate", "linear", "linear_speed", "linear_pattern"],
                 description: "The device operation to perform.",
             },
             server_address: {
@@ -88,7 +88,7 @@ function createToolSchema(minimumDuration, maximumDuration) {
             },
             intensity: {
                 ...percent,
-                description: "Immediate intensity from 0 to 100 for vibrate, oscillate, or rotate.",
+                description: "Immediate intensity from 0 to 100 for vibrate, oscillate, constrict, or rotate.",
             },
             motors: {
                 type: "array",
@@ -226,6 +226,7 @@ function validateArguments(args, minimumDuration, maximumDuration) {
             }
             return
         case "oscillate":
+        case "constrict":
             if (args.pattern !== undefined) {
                 requirePercentPattern(args.pattern, "pattern")
                 requireIntervals(args.interval)
@@ -291,7 +292,7 @@ export function registerIntifaceDeviceTool({
             "Control the connected Intiface Central device when the conversation explicitly calls for physical device feedback.",
             "Use connect to connect to Intiface Central, then scan to request device discovery.",
             "Use stop to halt all output immediately.",
-            "For vibration, oscillation, and rotation, provide intensity or a pattern with interval and optional loop.",
+            "For vibration, oscillation, constriction, and rotation, provide intensity or a pattern with interval and optional loop.",
             "For linear movement, provide start_position, end_position, and duration, or provide a linear_pattern with segments.",
             "Do not call this tool for ordinary conversation unless device control is requested or contextually expected.",
         ].join(" "),

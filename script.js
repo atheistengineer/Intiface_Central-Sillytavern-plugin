@@ -68,6 +68,12 @@ function applyMaxOscillate(value) {
   return Math.min(value, maxOscillate)
 }
 
+function applyMaxConstrict(value) {
+  const maxValue = Number.parseInt($("#intiface-max-constrict-input").val(), 10)
+  const maximum = isNaN(maxValue) ? 100 : Math.max(0, Math.min(100, maxValue))
+  return Math.min(value, maximum)
+}
+
 function getMaxRotate() {
   const maxValue = Number.parseInt($("#intiface-max-rotate-input").val(), 10)
   return isNaN(maxValue) ? 100 : Math.max(0, Math.min(100, maxValue))
@@ -294,6 +300,7 @@ function updatePlayPauseButtons(isPaused) {
     if (isPaused) {
         $(".intiface-stop-vibrate-btn").hide();
         $(".intiface-stop-oscillate-btn").hide();
+        $(".intiface-stop-constrict-btn").hide();
         $(".intiface-stop-rotate-btn").hide();
         $(".intiface-stop-stroker-btn").hide();
         $(".intiface-start-stroker-btn").hide();
@@ -302,6 +309,7 @@ function updatePlayPauseButtons(isPaused) {
     } else {
         $(".intiface-stop-vibrate-btn").show();
         $(".intiface-stop-oscillate-btn").show();
+        $(".intiface-stop-constrict-btn").show();
         $(".intiface-stop-rotate-btn").show();
         $(".intiface-stop-stroker-btn").show();
         $(".intiface-start-stroker-btn").show();
@@ -355,6 +363,7 @@ function stopActions() {
         oscillateIntervalId = null
         $("#intiface-oscillate-interval-display").text("Oscillate Interval: N/A")
     }
+    stopConstrictPattern()
     if (rotateIntervalId) {
         clearTimeout(rotateIntervalId)
         rotateIntervalId = null
@@ -379,6 +388,7 @@ async function stopAllNow() {
   // Reset the manual controls, so the UI does not claim the device is still running
   $(".vibrate-slider").val(0)
   $("#oscillate-slider").val(0)
+  $("#constrict-slider").val(0)
   $("#rotate-slider").val(0)
 
   if (client && client.connected) {
@@ -642,6 +652,41 @@ async function handleDeviceAdded(newDevice) {
       deviceDiv.append(oscillateContainer)
   }
 
+  if (devMode || deviceSupportsOutput(buttplug.OutputType.Constrict)) {
+      const container = $('<div id="constrict-controls"></div>')
+      const slider = $('<input type="range" min="0" max="100" value="0" id="constrict-slider">')
+      slider.on("input", async () => {
+        try {
+          await runDevicePercent("Constrict", applyMaxConstrict(slider.val()) / 100)
+        } catch (e) {
+          updateStatus(`Constrict command failed: ${e.message}`, true)
+        }
+      })
+      container.append("<span>Constrict: </span>").append(slider)
+
+      const buttons = $('<div style="display: flex; gap: 5px; margin-top: 5px;"></div>')
+      const stop = $(`<div class="menu_button intiface-stop-constrict-btn" style="flex: 1; ${isPatternsPaused ? 'display: none;' : ''}">Stop Constrict</div>`)
+      const resume = $(`<div class="menu_button intiface-resume-btn" style="flex: 1; ${isPatternsPaused ? '' : 'display: none;'}">Resume</div>`)
+      const restart = $(`<div class="menu_button intiface-restart-btn" style="flex: 1; ${isPatternsPaused ? '' : 'display: none;'}">Restart</div>`)
+      stop.on("click", async () => {
+        togglePauseQueueAndLoops()
+        stopConstrictPattern()
+        slider.val(0)
+        try {
+          await runDevicePercent("Constrict", 0)
+          updateStatus("Patterns paused. Constriction stopped.")
+        } catch (e) {
+          updateStatus(`Failed to stop constriction: ${e.message}`, true)
+        }
+      })
+      resume.on("click", () => togglePauseQueueAndLoops())
+      restart.on("click", () => restartPatterns())
+      buttons.append(stop).append(resume).append(restart)
+      container.append(buttons)
+      container.append('<div id="intiface-constrict-interval-display" style="margin-top: 10px;">Constrict Interval: N/A</div>')
+      deviceDiv.append(container)
+  }
+
   // Rotate slider
   if (devMode || deviceSupportsOutput(buttplug.OutputType.Rotate)) {
       const rotateContainer = $('<div id="rotate-controls"></div>')
@@ -756,6 +801,8 @@ function handleDeviceRemoved() {
 let strokerIntervalId = null
 let vibrateIntervalId = null
 let oscillateIntervalId = null
+let constrictIntervalId = null
+let constrictPatternGeneration = 0
 let rotateIntervalId = null
 let isStroking = false // To control the async stroking loop
 
@@ -1082,6 +1129,8 @@ const REGEX_PATTERNS = {
     VIBRATE_SINGLE: /"VIBRATE"\s*:\s*(\d+)/gi,
     OSCILLATE_MULTI: /"OSCILLATE"\s*:\s*({[^}]+})/gi,
     OSCILLATE_SINGLE: /"OSCILLATE"\s*:\s*(\d+)/gi,
+    CONSTRICT_MULTI: /"CONSTRICT"\s*:\s*({[^}]+})/gi,
+    CONSTRICT_SINGLE: /"CONSTRICT"\s*:\s*(\d+)/gi,
     ROTATE_MULTI: /"ROTATE"\s*:\s*({[^}]+})/gi,
     ROTATE_SINGLE: /"ROTATE"\s*:\s*(\d+)/gi,
     LINEAR: /"LINEAR"\s*:\s*{\s*(?:")?start_position(?:")?\s*:\s*(\d+)\s*,\s*(?:")?end_position(?:")?\s*:\s*(\d+)\s*,\s*(?:")?duration(?:")?\s*:\s*(\d+)\s*}/gi,
@@ -1322,6 +1371,16 @@ async function executeCommand(matchData) {
                 if (captures[1]) {
                     const intensity = parseInt(captures[1], 10);
                     handleSingleOscillate(intensity);
+                }
+                break;
+            case 'CONSTRICT_MULTI':
+                if (captures[1]) {
+                    await handleMultiConstrict(JSON.parse(captures[1]));
+                }
+                break;
+            case 'CONSTRICT_SINGLE':
+                if (captures[1]) {
+                    await handleSingleConstrict(parseInt(captures[1], 10));
                 }
                 break;
             case 'ROTATE_MULTI':
@@ -1658,6 +1717,62 @@ async function handleSingleOscillate(intensity) {
     }
 }
 
+function stopConstrictPattern() {
+    constrictPatternGeneration++
+    if (constrictIntervalId) clearTimeout(constrictIntervalId)
+    constrictIntervalId = null
+    $("#intiface-constrict-interval-display").text("Constrict Interval: N/A")
+}
+
+async function handleSingleConstrict(intensity) {
+    if (!Number.isFinite(intensity) || intensity < 0 || intensity > 100) {
+        throw new Error("Constrict intensity must be between 0 and 100.")
+    }
+    const cappedIntensity = applyMaxConstrict(intensity)
+    $("#constrict-slider").val(cappedIntensity)
+    await runDevicePercent("Constrict", cappedIntensity / 100)
+    updateStatus(`Constricting at ${cappedIntensity}%`)
+}
+
+async function handleMultiConstrict(command) {
+    if (!Array.isArray(command.pattern) || !command.pattern.length ||
+        command.pattern.some((value) => typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 100)) {
+        throw new Error("Constrict pattern must contain intensities between 0 and 100.")
+    }
+    const intervals = Array.isArray(command.interval) ? command.interval : [command.interval]
+    if (!intervals.length || intervals.some((value) => !Number.isInteger(value) || value < 1 || value > 86400000) ||
+        (command.loop !== undefined && (!Number.isSafeInteger(command.loop) || command.loop < 1))) {
+        throw new Error("Constrict pattern requires valid intervals and loop count.")
+    }
+    stopConstrictPattern()
+    const generation = constrictPatternGeneration
+    let index = 0
+    let loops = 0
+    const step = async () => {
+        if (generation !== constrictPatternGeneration) return
+        if (index >= command.pattern.length) {
+            index = 0
+            loops++
+            if (command.loop !== undefined && loops >= command.loop) {
+                await handleSingleConstrict(0)
+                if (generation === constrictPatternGeneration) {
+                    $("#intiface-constrict-interval-display").text("Constrict Interval: N/A")
+                    updateStatus("Constriction pattern finished")
+                }
+                return
+            }
+        }
+        await handleSingleConstrict(command.pattern[index])
+        if (generation !== constrictPatternGeneration) return
+        const interval = intervals[index % intervals.length]
+        $("#intiface-constrict-interval-display").text(`Constrict Interval: ${interval}ms`)
+        index++
+        constrictIntervalId = setTimeout(() =>
+            step().catch((e) => updateStatus(`Constrict pattern failed: ${e.message}`, true)), interval)
+    }
+    await step()
+}
+
 function handleLinear(startPos, endPos, duration) {
     startPos = clampLinearPosition(startPos)
     endPos = clampLinearPosition(endPos)
@@ -1748,6 +1863,13 @@ async function executeDeviceToolCommand(operation, args) {
                 await handleSingleOscillate(Number(args.intensity))
             }
             return
+        case "constrict":
+            if (args.pattern !== undefined) {
+                await handleMultiConstrict(args)
+            } else {
+                await handleSingleConstrict(args.intensity)
+            }
+            return
         case "rotate":
             if (args.pattern !== undefined) {
                 await handleMultiRotate(args)
@@ -1783,6 +1905,7 @@ function registerIntifaceFunctionTool() {
         supports: (operation) => {
             if (operation === "vibrate") return deviceSupportsOutput(buttplug.OutputType.Vibrate)
             if (operation === "oscillate") return deviceSupportsOutput(buttplug.OutputType.Oscillate)
+            if (operation === "constrict") return deviceSupportsOutput(buttplug.OutputType.Constrict)
             if (operation === "rotate") return deviceSupportsOutput(buttplug.OutputType.Rotate)
             return deviceSupportsOutput(buttplug.OutputType.HwPositionWithDuration)
         },
@@ -2048,6 +2171,11 @@ $(async () => {
       $("#intiface-max-oscillate-input").val(savedMaxOscillate)
     }
 
+    const savedMaxConstrict = localStorage.getItem("intiface-max-constrict")
+    if (savedMaxConstrict !== null) {
+      $("#intiface-max-constrict-input").val(savedMaxConstrict)
+    }
+
     $("#intiface-max-vibrate-1-input").on("input", function () {
       localStorage.setItem("intiface-max-vibrate-1", $(this).val())
     })
@@ -2058,6 +2186,9 @@ $(async () => {
 
     $("#intiface-max-oscillate-input").on("input", function () {
       localStorage.setItem("intiface-max-oscillate", $(this).val())
+    })
+    $("#intiface-max-constrict-input").on("input", function () {
+      localStorage.setItem("intiface-max-constrict", $(this).val())
     })
 
     // Loop setting

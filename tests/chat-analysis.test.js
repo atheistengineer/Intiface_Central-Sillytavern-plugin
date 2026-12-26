@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { createAnalysisTraceBuffer, createChatAnalyzer, DEFAULT_ANALYSIS_INSTRUCTIONS, parseAnalysisResponseLength, resolveAnalysisInstructions } from "../chat-analysis.js"
+import { createAnalysisTraceBuffer, createChatAnalyzer, DEFAULT_ANALYSIS_INSTRUCTIONS, DEFAULT_ANALYSIS_RESPONSE_TOKENS, parseAnalysisResponseLength, resolveAnalysisInstructions } from "../chat-analysis.js"
 import { createIntifaceDeviceAction } from "../tool-calling.js"
 
 function setup(executeOverride, instructions = "Custom instructions", getResponseLength = () => null) {
@@ -258,6 +258,8 @@ test("explains legacy empty-generation errors and validates the optional respons
     requests[0].reject(new Error("No message generated"))
     await pending
     assert.match(errors[0], /response cleanup.*token limit/)
+    assert.equal(DEFAULT_ANALYSIS_RESPONSE_TOKENS, 50000)
+    assert.equal(parseAnalysisResponseLength(String(DEFAULT_ANALYSIS_RESPONSE_TOKENS)), 50000)
     assert.equal(parseAnalysisResponseLength("0"), null)
     assert.equal(parseAnalysisResponseLength("1024"), 1024)
     for (const value of ["", "-1", "1.5", "1e3", "9007199254740992"]) {

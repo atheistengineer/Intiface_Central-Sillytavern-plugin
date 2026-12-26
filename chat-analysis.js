@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+export const DEFAULT_ANALYSIS_RESPONSE_TOKENS = 50000
+
 export const DEFAULT_ANALYSIS_INSTRUCTIONS = `Consider the recent conversation and choose a sex toy pattern that fits the events in the story. Do nothing for ordinary conversation. Be gentle during flirtatious statements. Fully engage when characters near orgasm. Stop when the user or a character asks to stop.
 
 Always generate an output - even if it's "OK". If the device should be stopped, stop it.`
@@ -136,6 +138,7 @@ export function createChatAnalyzer({ getContext, isEnabled, getInstructions, get
                     "For intensity patterns, choose unpredictable durations between 500 and 5000 milliseconds per step. Provide an interval array with one duration for each pattern step; the durations repeat with each loop.",
                     "For linear devices use {\"operation\":\"linear_pattern\",\"segments\":[{\"start\":0,\"end\":100,\"durations\":[500,600],\"loop\":5}],\"repeat\":false}.",
                     "Only use supported operations. Intensities are 0-100; interval is milliseconds. Use 5-200 steps, interval 100-10000, loop 1-5, and total duration at most 300000 ms.",
+                    "The suction toy might use constriction to represent suction effects with options from 0-7. Use this feature too if it's available..", 
                     "For linear patterns use 1-10 segments and 1-10 durations per segment, each between 100 and 60000 ms; each segment loop is 1-5 and the total duration must not exceed 60000 ms. Never repeat.",
                     `User instructions: ${getInstructions()}`,
                 ].join("\n"),

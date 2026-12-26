@@ -2,7 +2,7 @@
 
 import { renderExtensionTemplateAsync } from "../../../extensions.js"
 import { createIntifaceDeviceAction, registerIntifaceDeviceTool, validateIntifaceArguments } from "./tool-calling.js"
-import { createAnalysisTraceBuffer, createChatAnalyzer, DEFAULT_ANALYSIS_INSTRUCTIONS, parseAnalysisResponseLength, resolveAnalysisInstructions } from "./chat-analysis.js"
+import { createAnalysisTraceBuffer, createChatAnalyzer, DEFAULT_ANALYSIS_INSTRUCTIONS, DEFAULT_ANALYSIS_RESPONSE_TOKENS, parseAnalysisResponseLength, resolveAnalysisInstructions } from "./chat-analysis.js"
 
 // @ts-ignore: Hack to suppress IDE errors
 const $ = window.$
@@ -2201,7 +2201,7 @@ $(async () => {
     $("#intiface-analysis-reset-instructions").on("click", () => {
       $("#intiface-analysis-instructions").val(DEFAULT_ANALYSIS_INSTRUCTIONS).trigger("input")
     })
-    $("#intiface-analysis-response-tokens").val(localStorage.getItem("intiface-analysis-response-tokens") ?? "0")
+    $("#intiface-analysis-response-tokens").val(localStorage.getItem("intiface-analysis-response-tokens") ?? String(DEFAULT_ANALYSIS_RESPONSE_TOKENS))
     $("#intiface-analysis-response-tokens").on("input", function () {
       localStorage.setItem("intiface-analysis-response-tokens", $(this).val())
       chatAnalyzer?.invalidate("Analysis response token limit changed.")

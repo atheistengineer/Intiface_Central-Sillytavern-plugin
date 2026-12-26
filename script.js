@@ -2,7 +2,7 @@
 
 import { renderExtensionTemplateAsync } from "../../../extensions.js"
 import { createIntifaceDeviceAction, registerIntifaceDeviceTool, validateIntifaceArguments } from "./tool-calling.js"
-import { createAnalysisTraceBuffer, createChatAnalyzer, DEFAULT_ANALYSIS_INSTRUCTIONS } from "./chat-analysis.js"
+import { createAnalysisTraceBuffer, createChatAnalyzer, DEFAULT_ANALYSIS_INSTRUCTIONS, parseAnalysisResponseLength, resolveAnalysisInstructions } from "./chat-analysis.js"
 
 // @ts-ignore: Hack to suppress IDE errors
 const $ = window.$
@@ -2177,12 +2177,12 @@ $(async () => {
     $("#intiface-stop-all-button").on("click", stopAllNow)
 
     $("#intiface-control-mode").val(isAnalysisEnabled() ? "analysis" : "tool")
-    const previousDefaultInstructions = "Consider the recent conversation and choose a subtle device pattern that fits its mood. Do nothing for ordinary conversation or when device feedback is not appropriate. Stop when the conversation asks to stop."
     const savedInstructions = localStorage.getItem("intiface-analysis-instructions")
-    if (savedInstructions === previousDefaultInstructions) {
-      localStorage.setItem("intiface-analysis-instructions", DEFAULT_ANALYSIS_INSTRUCTIONS)
+    const analysisInstructions = resolveAnalysisInstructions(savedInstructions)
+    if (savedInstructions !== null && savedInstructions !== analysisInstructions) {
+      localStorage.setItem("intiface-analysis-instructions", analysisInstructions)
     }
-    $("#intiface-analysis-instructions").val(savedInstructions === null || savedInstructions === previousDefaultInstructions ? DEFAULT_ANALYSIS_INSTRUCTIONS : savedInstructions)
+    $("#intiface-analysis-instructions").val(analysisInstructions)
     $("#intiface-analysis-options").toggle(isAnalysisEnabled())
     $("#intiface-control-mode").on("change", function () {
       localStorage.setItem("intiface-control-mode", $(this).val())
@@ -2200,6 +2200,11 @@ $(async () => {
     })
     $("#intiface-analysis-reset-instructions").on("click", () => {
       $("#intiface-analysis-instructions").val(DEFAULT_ANALYSIS_INSTRUCTIONS).trigger("input")
+    })
+    $("#intiface-analysis-response-tokens").val(localStorage.getItem("intiface-analysis-response-tokens") ?? "0")
+    $("#intiface-analysis-response-tokens").on("input", function () {
+      localStorage.setItem("intiface-analysis-response-tokens", $(this).val())
+      chatAnalyzer?.invalidate("Analysis response token limit changed.")
     })
 
     const traceBuffer = createAnalysisTraceBuffer((entries) => {
@@ -2220,6 +2225,7 @@ $(async () => {
       getContext,
       isEnabled: isAnalysisEnabled,
       getInstructions: () => String($("#intiface-analysis-instructions").val()),
+      getResponseLength: () => parseAnalysisResponseLength($("#intiface-analysis-response-tokens").val()),
       getDevice: () => client?.connected ? device : null,
       getSupportedOperations: () => ["vibrate", "oscillate", "constrict", "rotate", "linear_pattern"].filter(supportsDeviceOperation),
       execute: executeAnalysisDeviceCommand,

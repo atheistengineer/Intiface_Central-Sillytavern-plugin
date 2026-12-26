@@ -23,6 +23,8 @@
                 <label for="intiface-analysis-instructions">Subagent instructions</label>
                 <textarea id="intiface-analysis-instructions" class="text_pole" rows="5"></textarea>
                 <div id="intiface-analysis-reset-instructions" class="menu_button">Restore default instructions</div>
+                <label for="intiface-analysis-response-tokens">Analysis response tokens (0 = SillyTavern setting)</label>
+                <input type="number" id="intiface-analysis-response-tokens" class="text_pole" min="0" step="1" value="0">
                 <small>Analyzes up to six recent user and character messages after each completed message. This makes additional requests to your configured API.</small>
                 <div class="flex-container alignitemscenter" style="margin-top: 10px;">
                     <label class="checkbox_label">

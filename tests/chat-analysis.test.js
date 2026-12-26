@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { createAnalysisTraceBuffer, createChatAnalyzer } from "../chat-analysis.js"
+import { createAnalysisTraceBuffer, createChatAnalyzer, DEFAULT_ANALYSIS_INSTRUCTIONS, parseAnalysisResponseLength, resolveAnalysisInstructions } from "../chat-analysis.js"
 import { createIntifaceDeviceAction } from "../tool-calling.js"
 
-function setup(executeOverride) {
+function setup(executeOverride, instructions = "Custom instructions", getResponseLength = () => null) {
     const calls = []
     const errors = []
     const requests = []
@@ -32,7 +32,8 @@ function setup(executeOverride) {
     const analyzer = createChatAnalyzer({
         getContext: () => context,
         isEnabled: () => state.enabled,
-        getInstructions: () => "Custom instructions",
+        getInstructions: () => instructions,
+        getResponseLength,
         getDevice: () => state.device,
         getSupportedOperations: () => state.supported,
         execute: executeOverride ?? action,
@@ -46,9 +47,8 @@ test("sends editable instructions and recent user/character text and executes a 
     const { analyzer, requests, calls, errors, traces } = setup()
     const pending = analyzer.analyze(1)
     assert.match(requests[0].args.systemPrompt, /Custom instructions/)
-    assert.match(requests[0].args.systemPrompt, /at least 5 seconds per sentence in the latest message provided/)
-    assert.match(requests[0].args.systemPrompt, /If that exceeds 60 seconds/)
-    assert.equal(requests[0].args.responseLength, 200)
+    assert.doesNotMatch(requests[0].args.systemPrompt, /5 seconds per sentence/)
+    assert.equal(requests[0].args.responseLength, null)
     assert.deepEqual(JSON.parse(requests[0].args.prompt), {
         supportedOperations: ["vibrate", "linear_pattern"],
         recentMessages: [
@@ -65,6 +65,36 @@ test("sends editable instructions and recent user/character text and executes a 
     assert.equal(traces[0].options, requests[0].args)
     assert.equal(traces[1].response, JSON.stringify(command))
     assert.ok(traces.every((event) => event.elapsedMs >= 0))
+})
+
+test("sends the requested default instructions while retaining the output contract", async () => {
+    const instructions = `Consider the recent conversation and choose a sex toy pattern that fits the events in the story. Do nothing for ordinary conversation. Be gentle during flirtatious statements. Fully engage when characters near orgasm. Stop when the user or a character asks to stop.
+
+Always generate an output - even if it's "OK". If the device should be stopped, stop it.`
+    const { analyzer, requests } = setup(undefined, DEFAULT_ANALYSIS_INSTRUCTIONS)
+    const pending = analyzer.analyze(1)
+    assert.ok(requests[0].args.systemPrompt.includes(instructions))
+    assert.match(requests[0].args.systemPrompt, /"operation":"stop"/)
+    requests[0].resolve('{"operation":"stop"}')
+    await pending
+})
+
+test("updates previous defaults without overwriting custom instructions", () => {
+    assert.equal(resolveAnalysisInstructions(null), DEFAULT_ANALYSIS_INSTRUCTIONS)
+    assert.equal(resolveAnalysisInstructions("Actively respond to relevant conversation with varied, engaging device patterns. Match the pace and intensity to the scene and the user's preferences; use quicker rhythms when appropriate and adjust as the scene changes. During an active scene, prefer patterns lasting several seconds to avoid unnecessary gaps. Leave unrelated conversation alone, and immediately honor requests to slow down or stop."), DEFAULT_ANALYSIS_INSTRUCTIONS)
+    assert.equal(resolveAnalysisInstructions("My custom prompt"), "My custom prompt")
+    assert.equal(resolveAnalysisInstructions(""), "")
+})
+
+test("accepts OK responses as no action and executes explicit stop responses", async () => {
+    const { analyzer, requests, calls, traces } = setup()
+    for (const response of ["OK", '"OK"', "```json\n\"OK\"\n```", '{"operation":"stop"}']) {
+        const pending = analyzer.analyze(1)
+        requests.at(-1).resolve(response)
+        await pending
+    }
+    assert.equal(traces.filter((event) => event.stage === "no-action").length, 3)
+    assert.deepEqual(calls, ["stopAll"])
 })
 
 test("does nothing for disabled, system, or non-current messages", async () => {
@@ -150,6 +180,66 @@ test("accepts finite linear patterns and reports generation errors", async () =>
     assert.deepEqual(errors, ["API unavailable"])
     assert.equal(traces.at(-1).stage, "error")
     assert.equal(traces.at(-1).error, "API unavailable")
+})
+
+test("uses unmodified provider text instead of chat response cleanup", async () => {
+    const { analyzer, context, calls, traces } = setup()
+    context.generateRawData = async () => ({
+        choices: [{ finish_reason: "stop", message: { content: '<think>private reasoning</think>{"operation":"vibrate","pattern":[30],"interval":500,"loop":1}' } }],
+        usage: { completion_tokens: 20 },
+    })
+    context.extractMessageFromData = (data) => data.choices[0].message.content
+    context.generateRaw = () => { throw new Error("Chat cleanup removed the response") }
+    await analyzer.analyze(1)
+    assert.equal(calls[1].operation, "vibrate")
+    assert.deepEqual(traces.find((event) => event.stage === "provider-result").usage, { completion_tokens: 20 })
+    assert.doesNotMatch(JSON.stringify(traces), /private reasoning/)
+})
+
+test("reports empty or filtered provider output with finish metadata and does not execute", async () => {
+    const { analyzer, context, calls, errors, traces } = setup()
+    context.generateRawData = async () => ({
+        choices: [{ finish_reason: "length", message: { content: "", reasoning_content: "private reasoning" } }],
+        usage: { completion_tokens: 200, completion_tokens_details: { reasoning_tokens: 200 } },
+    })
+    context.extractMessageFromData = (data) => data.choices[0].message.content
+    await analyzer.analyze(1)
+    assert.match(errors[0], /no response text.*Finish reason: length/)
+    const result = traces.find((event) => event.stage === "provider-result")
+    assert.equal(result.hasReasoning, true)
+    assert.equal(result.usage.reasoning_tokens, 200)
+    assert.doesNotMatch(JSON.stringify(traces), /private reasoning/)
+
+    context.generateRawData = async () => ({
+        choices: [{ finish_reason: "content_filter", message: { content: '{"operation":"stop"}' } }],
+    })
+    await analyzer.analyze(1)
+    assert.match(errors[1], /refused or filtered/)
+    assert.deepEqual(calls, [])
+})
+
+test("reports incomplete reasoning without exposing it in diagnostics", async () => {
+    const { analyzer, context, calls, errors, traces } = setup()
+    context.generateRawData = async () => ({ choices: [{ finish_reason: "length" }] })
+    context.extractMessageFromData = () => "<think>private reasoning"
+    await analyzer.analyze(1)
+    assert.match(errors[0], /incomplete reasoning/)
+    assert.doesNotMatch(JSON.stringify(traces), /private reasoning/)
+    assert.deepEqual(calls, [])
+})
+
+test("explains legacy empty-generation errors and validates the optional response token limit", async () => {
+    const { analyzer, requests, errors } = setup(undefined, "Custom instructions", () => parseAnalysisResponseLength("1024"))
+    const pending = analyzer.analyze(1)
+    assert.equal(requests[0].args.responseLength, 1024)
+    requests[0].reject(new Error("No message generated"))
+    await pending
+    assert.match(errors[0], /response cleanup.*token limit/)
+    assert.equal(parseAnalysisResponseLength("0"), null)
+    assert.equal(parseAnalysisResponseLength("1024"), 1024)
+    for (const value of ["", "-1", "1.5", "1e3", "9007199254740992"]) {
+        assert.throws(() => parseAnalysisResponseLength(value), /non-negative integer/)
+    }
 })
 
 test("diagnostics are opt-in, bounded, and do not restore cleared in-flight requests", () => {

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { renderExtensionTemplateAsync } from "../../../extensions.js"
-import { registerIntifaceDeviceTool } from "./tool-calling.js"
+import { createIntifaceDeviceAction, registerIntifaceDeviceTool, validateIntifaceArguments } from "./tool-calling.js"
+import { createAnalysisTraceBuffer, createChatAnalyzer, DEFAULT_ANALYSIS_INSTRUCTIONS, DEFAULT_ANALYSIS_RESPONSE_TOKENS, parseAnalysisResponseLength, resolveAnalysisInstructions } from "./chat-analysis.js"
 
 // @ts-ignore: Hack to suppress IDE errors
 const $ = window.$
@@ -26,6 +27,7 @@ let disconnectTime = 0
 let executedCommands = new Set()
 let lastMessageId = null
 let chatObserver = null
+let chatAnalyzer = null
 let commandQueue = [];
 let isProcessingQueue = false;
 let lastExecTime = 0;
@@ -319,6 +321,7 @@ function updatePlayPauseButtons(isPaused) {
 }
 
 async function disconnect() {
+  chatAnalyzer?.invalidate("Disconnected.")
   try {
     if (disconnectTimerId) {
       clearTimeout(disconnectTimerId)
@@ -348,6 +351,7 @@ async function disconnect() {
 }
 
 function stopActions() {
+    for (const operation of Object.keys(patternGenerations)) patternGenerations[operation]++
     if (strokerIntervalId) {
         clearInterval(strokerIntervalId)
         strokerIntervalId = null
@@ -378,6 +382,7 @@ function stopActions() {
  * Resume button) still works normally.
  */
 async function stopAllNow() {
+  chatAnalyzer?.invalidate("Stop All was pressed.")
   stopActions()
   resetQueueState()
 
@@ -546,6 +551,7 @@ async function handleDeviceAdded(newDevice) {
     const restartBtn = $(`<div class="menu_button intiface-restart-btn" style="flex: 1; ${isPatternsPaused ? '' : 'display: none;'}">Restart</div>`)
     
     stopVibrateBtn.on("click", async () => {
+        patternGenerations.vibrate++
         togglePauseQueueAndLoops();
         
         // Stop any running automated patterns immediately
@@ -622,6 +628,7 @@ async function handleDeviceAdded(newDevice) {
       const restartOscBtn = $(`<div class="menu_button intiface-restart-btn" style="flex: 1; ${isPatternsPaused ? '' : 'display: none;'}">Restart</div>`)
       
       stopOscillateBtn.on("click", async () => {
+          patternGenerations.oscillate++
           togglePauseQueueAndLoops();
 
           if (oscillateIntervalId) {
@@ -708,6 +715,7 @@ async function handleDeviceAdded(newDevice) {
       const restartRotBtn = $(`<div class="menu_button intiface-restart-btn" style="flex: 1; ${isPatternsPaused ? '' : 'display: none;'}">Restart</div>`)
 
       stopRotateBtn.on("click", async () => {
+          patternGenerations.rotate++
           togglePauseQueueAndLoops();
 
           if (rotateIntervalId) {
@@ -777,6 +785,7 @@ async function handleDeviceAdded(newDevice) {
       })
 
       stopStrokerBtn.on("click", () => {
+        patternGenerations.linear++
         togglePauseQueueAndLoops();
         if (strokerIntervalId) {
           clearInterval(strokerIntervalId)
@@ -792,6 +801,7 @@ async function handleDeviceAdded(newDevice) {
 }
 
 function handleDeviceRemoved() {
+    chatAnalyzer?.invalidate("Device was removed.")
   updateStatus("Device removed")
   device = null
   $("#intiface-devices").empty()
@@ -804,6 +814,7 @@ let oscillateIntervalId = null
 let constrictIntervalId = null
 let constrictPatternGeneration = 0
 let rotateIntervalId = null
+const patternGenerations = { vibrate: 0, oscillate: 0, rotate: 0, linear: 0 }
 let isStroking = false // To control the async stroking loop
 
 async function rescanLastMessage() {
@@ -1425,6 +1436,7 @@ async function executeCommand(matchData) {
 // -------------------------------------------------------------------------
 
 function handleLinearPattern(command) {
+    const generation = ++patternGenerations.linear
     const segments = command.segments
     const repeat = command.repeat === true
 
@@ -1435,6 +1447,7 @@ function handleLinearPattern(command) {
         let isAtStart = true
 
         const executeSegment = async () => {
+        if (generation !== patternGenerations.linear) return
         if (segmentIndex >= segments.length) {
             if (repeat) {
             segmentIndex = 0
@@ -1464,17 +1477,17 @@ function handleLinearPattern(command) {
             return
         }
 
+        if (durationIndex >= durations.length) {
+            durationIndex = 0
+            loopIndex++
+        }
+
         if (loopIndex >= loopCount) {
             segmentIndex++
             loopIndex = 0
             durationIndex = 0
             executeSegment()
             return
-        }
-
-        if (durationIndex >= durations.length) {
-            durationIndex = 0
-            loopIndex++
         }
 
         const duration = durations[durationIndex]
@@ -1489,11 +1502,13 @@ function handleLinearPattern(command) {
 
         try {
             await runLinear(targetPos / 100, duration)
+            if (generation !== patternGenerations.linear) return
             isAtStart = !isAtStart
             durationIndex++
             if (strokerIntervalId) clearTimeout(strokerIntervalId)
             strokerIntervalId = setTimeout(executeSegment, duration)
         } catch (e) {
+            if (generation !== patternGenerations.linear) return
             const errorMsg = `Segment ${segmentIndex + 1} failed: ${e.message}`
             console.error(errorMsg, e)
             updateStatus(errorMsg, true)
@@ -1530,6 +1545,7 @@ async function handleArrayVibrate(speeds) {
 
 async function handleMultiVibrate(command) {
     if (command.pattern && Array.isArray(command.pattern) && command.interval) {
+        const generation = ++patternGenerations.vibrate
         const pattern = command.pattern
         const intervals = Array.isArray(command.interval) ? command.interval : [command.interval]
         const loopCount = command.loop
@@ -1537,6 +1553,7 @@ async function handleMultiVibrate(command) {
         let currentLoop = 0
 
         const executeVibration = async () => {
+          if (generation !== patternGenerations.vibrate) return
           if (patternIndex >= pattern.length) {
             patternIndex = 0
             currentLoop++
@@ -1575,13 +1592,14 @@ async function handleMultiVibrate(command) {
               updateStatus(`Vibrating at ${cappedIntensity}% (Pattern)`)
             }
           }
+          if (generation !== patternGenerations.vibrate) return
           const currentInterval = intervals[patternIndex % intervals.length]
           $("#intiface-interval-display").text(`Interval: ${currentInterval}ms`)
           patternIndex++
           if (vibrateIntervalId) clearTimeout(vibrateIntervalId)
-          vibrateIntervalId = setTimeout(executeVibration, currentInterval)
+          vibrateIntervalId = setTimeout(() => executeVibration().catch((e) => updateStatus(`Vibration pattern failed: ${e.message}`, true)), currentInterval)
         }
-        executeVibration()
+        await executeVibration()
       }
 }
 
@@ -1600,6 +1618,7 @@ async function handleSingleVibrate(intensity) {
 
 async function handleMultiOscillate(command) {
     if (command.pattern && Array.isArray(command.pattern) && command.interval) {
+        const generation = ++patternGenerations.oscillate
         const pattern = command.pattern
         const intervals = Array.isArray(command.interval) ? command.interval : [command.interval]
         const loopCount = command.loop
@@ -1607,6 +1626,7 @@ async function handleMultiOscillate(command) {
         let currentLoop = 0
 
         const executeOscillation = async () => {
+          if (generation !== patternGenerations.oscillate) return
           if (patternIndex >= pattern.length) {
             patternIndex = 0
             currentLoop++
@@ -1634,6 +1654,7 @@ async function handleMultiOscillate(command) {
             }
             updateStatus(`Oscillating at ${cappedIntensity}% (Pattern)`)
           }
+          if (generation !== patternGenerations.oscillate) return
           const currentInterval = intervals[patternIndex % intervals.length]
           $("#intiface-oscillate-interval-display").text(`Oscillate Interval: ${currentInterval}ms`)
           patternIndex++
@@ -1646,6 +1667,7 @@ async function handleMultiOscillate(command) {
 
 async function handleMultiRotate(command) {
     if (command.pattern && Array.isArray(command.pattern) && command.interval) {
+        const generation = ++patternGenerations.rotate
         const pattern = command.pattern
         const intervals = Array.isArray(command.interval) ? command.interval : [command.interval]
         const loopCount = command.loop
@@ -1654,6 +1676,7 @@ async function handleMultiRotate(command) {
         let currentLoop = 0
 
         const executeRotation = async () => {
+          if (generation !== patternGenerations.rotate) return
           if (patternIndex >= pattern.length) {
             patternIndex = 0
             currentLoop++
@@ -1681,6 +1704,7 @@ async function handleMultiRotate(command) {
             }
             updateStatus(`Rotating at ${cappedIntensity}% (Pattern)`)
           }
+          if (generation !== patternGenerations.rotate) return
           const currentInterval = intervals[patternIndex % intervals.length]
           $("#intiface-rotate-interval-display").text(`Rotate Interval: ${currentInterval}ms`)
           patternIndex++
@@ -1895,23 +1919,51 @@ async function executeDeviceToolCommand(operation, args) {
     }
 }
 
+function isAnalysisEnabled() {
+    return localStorage.getItem("intiface-control-mode") === "analysis"
+}
+
+function supportsDeviceOperation(operation) {
+    if (operation === "vibrate") return deviceSupportsOutput(buttplug.OutputType.Vibrate)
+    if (operation === "oscillate") return deviceSupportsOutput(buttplug.OutputType.Oscillate)
+    if (operation === "constrict") return deviceSupportsOutput(buttplug.OutputType.Constrict)
+    if (operation === "rotate") return deviceSupportsOutput(buttplug.OutputType.Rotate)
+    return deviceSupportsOutput(buttplug.OutputType.HwPositionWithDuration)
+}
+
+const deviceAction = createIntifaceDeviceAction({
+    minimumDuration: MIN_LINEAR_DURATION_MS,
+    maximumDuration: MAX_LINEAR_DURATION_MS,
+    isAvailable: () => Boolean(client?.connected && device),
+    isConnected: () => Boolean(client?.connected),
+    supports: supportsDeviceOperation,
+    stopActions,
+    stopAll: stopAllNow,
+    execute: executeDeviceToolCommand,
+})
+
+async function executeAnalysisDeviceCommand(command, isCurrent) {
+    if (command.operation !== "stop") {
+        validateIntifaceArguments(command, MIN_LINEAR_DURATION_MS, MAX_LINEAR_DURATION_MS)
+        stopActions()
+        await client.stopAllDevices()
+        if (!isCurrent()) return false
+    }
+    await deviceAction(command)
+    return true
+}
+
 function registerIntifaceFunctionTool() {
     registerIntifaceDeviceTool({
         getContext,
         minimumDuration: MIN_LINEAR_DURATION_MS,
         maximumDuration: MAX_LINEAR_DURATION_MS,
-        isAvailable: () => Boolean(client?.connected && device),
-        isConnected: () => Boolean(client?.connected),
-        supports: (operation) => {
-            if (operation === "vibrate") return deviceSupportsOutput(buttplug.OutputType.Vibrate)
-            if (operation === "oscillate") return deviceSupportsOutput(buttplug.OutputType.Oscillate)
-            if (operation === "constrict") return deviceSupportsOutput(buttplug.OutputType.Constrict)
-            if (operation === "rotate") return deviceSupportsOutput(buttplug.OutputType.Rotate)
-            return deviceSupportsOutput(buttplug.OutputType.HwPositionWithDuration)
+        shouldRegister: () => !isAnalysisEnabled(),
+        action: (args) => {
+            if (isAnalysisEnabled()) throw new Error("Intiface is configured for chat analysis, not character tool calling.")
+            chatAnalyzer?.invalidate()
+            return deviceAction(args)
         },
-        stopActions,
-        stopAll: stopAllNow,
-        execute: executeDeviceToolCommand,
         logName: NAME,
     })
 }
@@ -2045,6 +2097,7 @@ function initObserver() {
         if (messages.length === 0) return;
         
         injectPlayButtons();
+        if (isAnalysisEnabled()) return;
         
         // If the user manually triggered a custom playlist, DO NOT interrupt it when new text streams in!
         // The streaming text will still visually update, but we shouldn't hijack currentPlaylistIndex 
@@ -2122,6 +2175,84 @@ $(async () => {
     $("#intiface-pause-timer-button").on("click", togglePauseTimer)
     $("#intiface-rescan-button").on("click", rescanLastMessage)
     $("#intiface-stop-all-button").on("click", stopAllNow)
+
+    $("#intiface-control-mode").val(isAnalysisEnabled() ? "analysis" : "tool")
+    const savedInstructions = localStorage.getItem("intiface-analysis-instructions")
+    const analysisInstructions = resolveAnalysisInstructions(savedInstructions)
+    if (savedInstructions !== null && savedInstructions !== analysisInstructions) {
+      localStorage.setItem("intiface-analysis-instructions", analysisInstructions)
+    }
+    $("#intiface-analysis-instructions").val(analysisInstructions)
+    $("#intiface-analysis-options").toggle(isAnalysisEnabled())
+    $("#intiface-control-mode").on("change", function () {
+      localStorage.setItem("intiface-control-mode", $(this).val())
+      chatAnalyzer?.invalidate("Control mode changed.")
+      if (client?.connected) void stopAllNow()
+      else {
+        stopActions()
+        resetQueueState()
+      }
+      $("#intiface-analysis-options").toggle(isAnalysisEnabled())
+    })
+    $("#intiface-analysis-instructions").on("input", function () {
+      localStorage.setItem("intiface-analysis-instructions", $(this).val())
+      chatAnalyzer?.invalidate("Instructions changed.")
+    })
+    $("#intiface-analysis-reset-instructions").on("click", () => {
+      $("#intiface-analysis-instructions").val(DEFAULT_ANALYSIS_INSTRUCTIONS).trigger("input")
+    })
+    $("#intiface-analysis-response-tokens").val(localStorage.getItem("intiface-analysis-response-tokens") ?? String(DEFAULT_ANALYSIS_RESPONSE_TOKENS))
+    $("#intiface-analysis-response-tokens").on("input", function () {
+      localStorage.setItem("intiface-analysis-response-tokens", $(this).val())
+      chatAnalyzer?.invalidate("Analysis response token limit changed.")
+    })
+
+    const traceBuffer = createAnalysisTraceBuffer((entries) => {
+      $("#intiface-analysis-debug-output").text(entries.length ? JSON.stringify(entries, null, 2) : "No diagnostics recorded.")
+    })
+    $("#intiface-analysis-debug").prop("checked", false).on("change", function () {
+      const enabled = $(this).is(":checked")
+      traceBuffer.setEnabled(enabled)
+      $("#intiface-analysis-debug-panel").toggle(enabled)
+    })
+    $("#intiface-analysis-clear").on("click", () => traceBuffer.clear())
+    $("#intiface-analysis-run").on("click", () => {
+      const chat = getContext().chat
+      void chatAnalyzer.analyze(Array.isArray(chat) ? chat.length - 1 : -1)
+    })
+
+    chatAnalyzer = createChatAnalyzer({
+      getContext,
+      isEnabled: isAnalysisEnabled,
+      getInstructions: () => String($("#intiface-analysis-instructions").val()),
+      getResponseLength: () => parseAnalysisResponseLength($("#intiface-analysis-response-tokens").val()),
+      getDevice: () => client?.connected ? device : null,
+      getSupportedOperations: () => ["vibrate", "oscillate", "constrict", "rotate", "linear_pattern"].filter(supportsDeviceOperation),
+      execute: executeAnalysisDeviceCommand,
+      onTrace: (event) => traceBuffer.record(event),
+      reportError: (error) => {
+        console.error(`${NAME}: Chat analysis failed.`, error)
+        updateStatus(`Chat analysis failed: ${error.message}`, true)
+      },
+    })
+    const { eventSource, eventTypes } = getContext()
+    const hasAnalysisEvents = Boolean(eventSource && eventTypes?.USER_MESSAGE_RENDERED && eventTypes?.CHARACTER_MESSAGE_RENDERED && eventTypes?.CHAT_CHANGED)
+    if (hasAnalysisEvents) {
+      eventSource.on(eventTypes.USER_MESSAGE_RENDERED, (id) => { void chatAnalyzer.analyze(id) })
+      eventSource.on(eventTypes.CHARACTER_MESSAGE_RENDERED, (id, type) => {
+        if (type !== "first_message") void chatAnalyzer.analyze(id)
+      })
+      eventSource.on(eventTypes.CHAT_CHANGED, () => {
+        chatAnalyzer.invalidate("Chat changed.")
+        traceBuffer.clear()
+      })
+    } else {
+      console.error(`${NAME}: Chat analysis is unavailable: required SillyTavern message events are missing.`)
+      $("#intiface-control-mode option[value='analysis']").prop("disabled", true)
+    }
+    $("#intiface-devices").on("click input change", (event) => {
+      if (event.originalEvent) chatAnalyzer.invalidate("Device controls were used.")
+    })
 
     // Best-effort stop when the page is really going away (reload / close / navigation).
     // Deliberately NOT hooked to "visibilitychange": switching apps, locking the screen
@@ -2327,7 +2458,11 @@ $(async () => {
     initColorPickers();
 
     updateButtonStates(client.connected)
-    updateStatus("Disconnected")
+    if (!hasAnalysisEvents && isAnalysisEnabled()) {
+      updateStatus("Chat analysis unavailable: SillyTavern message events are missing.", true)
+    } else {
+      updateStatus("Disconnected")
+    }
 
     // Start Observer
     initObserver();

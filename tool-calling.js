@@ -192,7 +192,7 @@ function createToolSchema(minimumDuration, maximumDuration) {
     }
 }
 
-function validateArguments(args, minimumDuration, maximumDuration) {
+export function validateIntifaceArguments(args, minimumDuration, maximumDuration) {
     if (!args || typeof args !== "object" || Array.isArray(args)) {
         throw new Error("Missing tool arguments.")
     }
@@ -267,8 +267,7 @@ function validateArguments(args, minimumDuration, maximumDuration) {
     }
 }
 
-export function registerIntifaceDeviceTool({
-    getContext,
+export function createIntifaceDeviceAction({
     minimumDuration,
     maximumDuration,
     isAvailable,
@@ -277,7 +276,46 @@ export function registerIntifaceDeviceTool({
     stopActions,
     stopAll,
     execute,
+}) {
+    return async (args) => {
+        validateIntifaceArguments(args, minimumDuration, maximumDuration)
+
+        if (args.operation === "connect") {
+            await execute(args.operation, args)
+            return JSON.stringify({ ok: true, operation: "connect", message: "Connected to Intiface Central and started scanning." })
+        }
+        if (!isConnected()) {
+            throw new Error("Intiface Central is not connected.")
+        }
+        if (args.operation === "scan") {
+            await execute(args.operation, args)
+            return JSON.stringify({ ok: true, operation: "scan", message: "Device scan started." })
+        }
+        if (args.operation === "stop") {
+            await stopAll()
+            return JSON.stringify({ ok: true, operation: "stop", message: "All device output and active patterns were stopped." })
+        }
+        if (!isAvailable()) {
+            throw new Error("Intiface Central is not connected to a device.")
+        }
+        if (!supports(args.operation)) {
+            throw new Error(`The connected device does not support the "${args.operation}" operation.`)
+        }
+
+        stopActions()
+        await execute(args.operation, args)
+        return JSON.stringify({ ok: true, operation: args.operation, message: `${args.operation} command started.` })
+    }
+}
+
+export function registerIntifaceDeviceTool({
+    getContext,
+    minimumDuration,
+    maximumDuration,
+    action,
+    shouldRegister,
     logName = "Intiface",
+    ...dependencies
 }) {
     const context = getContext()
     if (typeof context.registerFunctionTool !== "function") {
@@ -297,35 +335,8 @@ export function registerIntifaceDeviceTool({
             "Do not call this tool for ordinary conversation unless device control is requested or contextually expected.",
         ].join(" "),
         parameters: createToolSchema(minimumDuration, maximumDuration),
-        action: async (args) => {
-            validateArguments(args, minimumDuration, maximumDuration)
-
-            if (args.operation === "connect") {
-                await execute(args.operation, args)
-                return JSON.stringify({ ok: true, operation: "connect", message: "Connected to Intiface Central and started scanning." })
-            }
-            if (!isConnected()) {
-                throw new Error("Intiface Central is not connected.")
-            }
-            if (args.operation === "scan") {
-                await execute(args.operation, args)
-                return JSON.stringify({ ok: true, operation: "scan", message: "Device scan started." })
-            }
-            if (args.operation === "stop") {
-                await stopAll()
-                return JSON.stringify({ ok: true, operation: "stop", message: "All device output and active patterns were stopped." })
-            }
-            if (!isAvailable()) {
-                throw new Error("Intiface Central is not connected to a device.")
-            }
-            if (!supports(args.operation)) {
-                throw new Error(`The connected device does not support the "${args.operation}" operation.`)
-            }
-
-            stopActions()
-            await execute(args.operation, args)
-            return JSON.stringify({ ok: true, operation: args.operation, message: `${args.operation} command started.` })
-        },
+        action: action ?? createIntifaceDeviceAction({ minimumDuration, maximumDuration, ...dependencies }),
+        ...(shouldRegister ? { shouldRegister } : {}),
         formatMessage: ({ operation }) =>
             operation === "stop" ? "Stopping Intiface device output..." : `Controlling Intiface device: ${operation}...`,
     })

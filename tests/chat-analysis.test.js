@@ -48,6 +48,8 @@ test("sends editable instructions and recent user/character text and executes a 
     const pending = analyzer.analyze(1)
     assert.match(requests[0].args.systemPrompt, /Custom instructions/)
     assert.doesNotMatch(requests[0].args.systemPrompt, /5 seconds per sentence/)
+    assert.match(requests[0].args.systemPrompt, /unpredictable durations between 500 and 5000 milliseconds per step/)
+    assert.match(requests[0].args.systemPrompt, /interval array with one duration for each pattern step/)
     assert.equal(requests[0].args.responseLength, null)
     assert.deepEqual(JSON.parse(requests[0].args.prompt), {
         supportedOperations: ["vibrate", "linear_pattern"],
@@ -156,14 +158,35 @@ test("rejects malformed, unsupported, unbounded and invalid commands without int
         '{"operation":"rotate","pattern":[20],"interval":1000,"loop":1}',
         '{"operation":"vibrate","pattern":[20],"interval":1000}',
         '{"operation":"vibrate","pattern":[200],"interval":1000,"loop":1}',
+        '{"operation":"vibrate","pattern":[20],"interval":[],"loop":1}',
+        '{"operation":"vibrate","pattern":[20],"interval":[500,0],"loop":1}',
+        '{"operation":"vibrate","pattern":[20,30,40],"interval":[10000,100],"loop":3}',
         '{"operation":"linear_pattern","segments":[{"start":0,"end":100,"durations":[60000],"loop":2}],"repeat":false}',
     ]) {
         const pending = analyzer.analyze(1)
         requests.at(-1).resolve(response)
         await pending
     }
-    assert.equal(errors.length, 6)
+    assert.equal(errors.length, 9)
     assert.deepEqual(calls, [])
+})
+
+test("executes varying intervals and accepts the one-minute duration boundary", async () => {
+    const { analyzer, requests, calls, errors } = setup()
+    const commands = [
+        { operation: "vibrate", pattern: [20, 40, 60], interval: [500, 1250, 5000], loop: 2 },
+        { operation: "vibrate", pattern: [20, 40, 60], interval: [10000], loop: 2 },
+    ]
+    for (const command of commands) {
+        const pending = analyzer.analyze(1)
+        requests.at(-1).resolve(JSON.stringify(command))
+        await pending
+    }
+    assert.deepEqual(calls, [
+        "stopActions", { operation: "vibrate", args: commands[0] },
+        "stopActions", { operation: "vibrate", args: commands[1] },
+    ])
+    assert.deepEqual(errors, [])
 })
 
 test("accepts finite linear patterns and reports generation errors", async () => {

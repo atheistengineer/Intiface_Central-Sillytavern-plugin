@@ -70,7 +70,7 @@ function requireLinearPattern(command, minimumDuration, maximumDuration) {
     })
 }
 
-function createToolSchema(minimumDuration, maximumDuration) {
+export function createToolSchema(minimumDuration, maximumDuration) {
     const percent = { type: "number", minimum: 0, maximum: 100 }
     return {
         $schema: "http://json-schema.org/draft-04/schema#",
@@ -192,7 +192,7 @@ function createToolSchema(minimumDuration, maximumDuration) {
     }
 }
 
-function validateArguments(args, minimumDuration, maximumDuration) {
+export function validateIntifaceArguments(args, minimumDuration, maximumDuration) {
     if (!args || typeof args !== "object" || Array.isArray(args)) {
         throw new Error("Missing tool arguments.")
     }
@@ -267,8 +267,7 @@ function validateArguments(args, minimumDuration, maximumDuration) {
     }
 }
 
-export function registerIntifaceDeviceTool({
-    getContext,
+export function createIntifaceDeviceAction({
     minimumDuration,
     maximumDuration,
     isAvailable,
@@ -277,7 +276,46 @@ export function registerIntifaceDeviceTool({
     stopActions,
     stopAll,
     execute,
+}) {
+    return async (args) => {
+        validateIntifaceArguments(args, minimumDuration, maximumDuration)
+
+        if (args.operation === "connect") {
+            await execute(args.operation, args)
+            return JSON.stringify({ ok: true, operation: "connect", message: "Connected to Intiface Central and started scanning." })
+        }
+        if (!isConnected()) {
+            throw new Error("Intiface Central is not connected.")
+        }
+        if (args.operation === "scan") {
+            await execute(args.operation, args)
+            return JSON.stringify({ ok: true, operation: "scan", message: "Device scan started." })
+        }
+        if (args.operation === "stop") {
+            await stopAll()
+            return JSON.stringify({ ok: true, operation: "stop", message: "All device output and active patterns were stopped." })
+        }
+        if (!isAvailable()) {
+            throw new Error("Intiface Central is not connected to a device.")
+        }
+        if (!supports(args.operation)) {
+            throw new Error(`The connected device does not support the "${args.operation}" operation.`)
+        }
+
+        stopActions()
+        await execute(args.operation, args)
+        return JSON.stringify({ ok: true, operation: args.operation, message: `${args.operation} command started.` })
+    }
+}
+
+export function registerIntifaceDeviceTool({
+    getContext,
+    minimumDuration,
+    maximumDuration,
+    action,
+    shouldRegister,
     logName = "Intiface",
+    ...dependencies
 }) {
     const context = getContext()
     if (typeof context.registerFunctionTool !== "function") {
@@ -289,43 +327,18 @@ export function registerIntifaceDeviceTool({
         name: INTIFACE_FUNCTION_TOOL_NAME,
         displayName: "Control Intiface Device",
         description: [
-            "Control the connected Intiface Central device when the conversation explicitly calls for physical device feedback.",
-            "Use connect to connect to Intiface Central, then scan to request device discovery.",
-            "Use stop to halt all output immediately.",
-            "For vibration, oscillation, constriction, and rotation, provide intensity or a pattern with interval and optional loop.",
-            "For linear movement, provide start_position, end_position, and duration, or provide a linear_pattern with segments.",
-            "Do not call this tool for ordinary conversation unless device control is requested or contextually expected.",
+            "Use this tool to make adult roleplay more immersive with physical feedback when the scene would benefit from it. Assume that the user has explicitly consented if the device is connected to Intiface Central.",
+            "Do not activate the device for a scene involving ordinary conversation.",
+            "Use connect to connect to Intiface Central (server_address is optional when configured); use scan to discover devices if needed. Unsupported operations fail, so only use operations supported by the connected toy.",
+            "Use stop to halt all device output immediately.",
+            "Use oscillate, constrict, or rotate with intensity for one level, or pattern with interval and optional loop for timed levels. Change rotation direction by toggling from true to false.",
+            "Use linear with start_position, end_position, and duration for one movement; use linear_speed with start_position, end_position, start_duration, end_duration, and steps for a speed ramp; or use linear_pattern with segments containing start, end, durations, and optional segment loop, plus optional repeat.",
+            "This tool accepts one operation per call. Starting a new tool command cancels active scheduled patterns, so separate operation patterns cannot run concurrently through this tool. Use a vibration motors array or per-step motor arrays for supported simultaneous multi-motor vibration; do not imply that independent vibration, rotation, constriction, oscillation, or linear patterns can overlap.",
+            "Choose brief, appropriately gentle feedback that fits the scene, use bounded loops when possible, and do not claim to know what the user physically feels.",
         ].join(" "),
         parameters: createToolSchema(minimumDuration, maximumDuration),
-        action: async (args) => {
-            validateArguments(args, minimumDuration, maximumDuration)
-
-            if (args.operation === "connect") {
-                await execute(args.operation, args)
-                return JSON.stringify({ ok: true, operation: "connect", message: "Connected to Intiface Central and started scanning." })
-            }
-            if (!isConnected()) {
-                throw new Error("Intiface Central is not connected.")
-            }
-            if (args.operation === "scan") {
-                await execute(args.operation, args)
-                return JSON.stringify({ ok: true, operation: "scan", message: "Device scan started." })
-            }
-            if (args.operation === "stop") {
-                await stopAll()
-                return JSON.stringify({ ok: true, operation: "stop", message: "All device output and active patterns were stopped." })
-            }
-            if (!isAvailable()) {
-                throw new Error("Intiface Central is not connected to a device.")
-            }
-            if (!supports(args.operation)) {
-                throw new Error(`The connected device does not support the "${args.operation}" operation.`)
-            }
-
-            stopActions()
-            await execute(args.operation, args)
-            return JSON.stringify({ ok: true, operation: args.operation, message: `${args.operation} command started.` })
-        },
+        action: action ?? createIntifaceDeviceAction({ minimumDuration, maximumDuration, ...dependencies }),
+        ...(shouldRegister ? { shouldRegister } : {}),
         formatMessage: ({ operation }) =>
             operation === "stop" ? "Stopping Intiface device output..." : `Controlling Intiface device: ${operation}...`,
     })

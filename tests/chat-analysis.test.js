@@ -10,7 +10,18 @@ function setup(executeOverride, instructions = "Custom instructions", getRespons
     const requests = []
     const traces = []
     const device = {}
-    const state = { enabled: true, device, supported: ["vibrate", "linear_pattern"] }
+    const state = {
+        enabled: true,
+        device,
+        supported: ["vibrate", "linear_pattern"],
+        connectedDevices: [{
+            index: 1,
+            name: "Test device",
+            active: true,
+            supportedOperations: ["vibrate", "linear_pattern"],
+            features: [{ index: 0, name: "Main", outputs: [{ type: "Vibrate", valueRange: [0, 1] }] }],
+        }],
+    }
     const context = {
         chatId: "chat-1",
         chat: [
@@ -35,6 +46,7 @@ function setup(executeOverride, instructions = "Custom instructions", getRespons
         getInstructions: () => instructions,
         getResponseLength,
         getDevice: () => state.device,
+        getConnectedDevices: () => state.connectedDevices,
         getSupportedOperations: () => state.supported,
         minimumDuration: 100,
         maximumDuration: 60000,
@@ -52,9 +64,17 @@ test("sends editable instructions and recent user/character text and executes a 
     assert.doesNotMatch(requests[0].args.systemPrompt, /5 seconds per sentence/)
     assert.match(requests[0].args.systemPrompt, /unpredictable durations between 500 and 5000 milliseconds per step/)
     assert.match(requests[0].args.systemPrompt, /interval array with one duration for each pattern step/)
+    assert.match(requests[0].args.systemPrompt, /connectedDevices to understand the discovered devices/)
     assert.equal(requests[0].args.responseLength, null)
     assert.deepEqual(JSON.parse(requests[0].args.prompt), {
         intifaceTool: { name: INTIFACE_FUNCTION_TOOL_NAME, parameters: createToolSchema(100, 60000) },
+        connectedDevices: [{
+            index: 1,
+            name: "Test device",
+            active: true,
+            supportedOperations: ["vibrate", "linear_pattern"],
+            features: [{ index: 0, name: "Main", outputs: [{ type: "Vibrate", valueRange: [0, 1] }] }],
+        }],
         supportedOperations: ["vibrate", "linear_pattern"],
         recentMessages: [
             { role: "user", name: "User", text: "Hello" },
@@ -79,6 +99,8 @@ test("refreshes supported capabilities and supplies the tool schema on every ana
         const pending = analyzer.analyze(1)
         const prompt = JSON.parse(requests.at(-1).args.prompt)
         assert.deepEqual(prompt.supportedOperations, supported)
+        assert.deepEqual(prompt.connectedDevices, [{ ...state.connectedDevices[0] }])
+        assert.equal(Object.hasOwn(prompt, "possibleFeatures"), false)
         assert.deepEqual(prompt.intifaceTool.parameters, createToolSchema(100, 60000))
         assert.match(requests.at(-1).args.systemPrompt, /not a tool you can call here/)
         requests.at(-1).resolve('{"operation":"none"}')
@@ -125,6 +147,30 @@ test("does nothing for disabled, system, or non-current messages", async () => {
     context.chat[1].is_system = true
     await analyzer.analyze(1)
     assert.equal(requests.length, 0)
+})
+
+test("without a connected device, analysis only requests one-step connection and discovery", async () => {
+    const executed = []
+    const { analyzer, state, requests, traces } = setup(async (command) => executed.push(command))
+    state.device = null
+    state.connectedDevices = []
+
+    const pending = analyzer.analyze(1)
+    const request = requests[0]
+    const options = request.args
+    const prompt = JSON.parse(options.prompt)
+    request.resolve('{"operation":"connect_and_scan"}')
+    await pending
+
+    assert.deepEqual(prompt, {
+        connectedDevices: [],
+        availableOperation: "connect_and_scan",
+    })
+    assert.match(options.systemPrompt, /only allowed response is.*connect_and_scan/)
+    assert.doesNotMatch(options.systemPrompt, /supported operations|vibrate|feature catalog/i)
+
+    assert.deepEqual(executed, [{ operation: "connect_and_scan" }])
+    assert.equal(traces.at(-1).stage, "command-finished")
 })
 
 test("keeps the latest six non-system messages and the end of long messages", async () => {
@@ -307,11 +353,14 @@ test("diagnostics are opt-in, bounded, and do not restore cleared in-flight requ
 test("diagnostics explain skipped messages and no-action responses", async () => {
     const { analyzer, state, requests, traces } = setup()
     state.device = null
-    await analyzer.analyze(1)
-    assert.equal(traces[0].reason, "No connected device.")
+    const discovery = analyzer.analyze(1)
+    requests[0].resolve('{"operation":"connect_and_scan"}')
+    await discovery
+    assert.equal(traces.at(-1).operation, "connect_and_scan")
+
     state.device = {}
     const pending = analyzer.analyze(1)
-    requests[0].resolve('{"operation":"none"}')
+    requests[1].resolve('{"operation":"none"}')
     await pending
     assert.equal(traces.at(-1).stage, "no-action")
 })

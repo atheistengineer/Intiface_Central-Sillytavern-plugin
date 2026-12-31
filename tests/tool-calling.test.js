@@ -10,6 +10,8 @@ function createTool(overrides = {}) {
         stopAll: 0,
         execute: [],
     }
+    const devices = [{ index: 3, name: "Test device", features: [{ name: "Main", outputs: [{ type: "Vibrate" }] }] }]
+    const features = [{ type: "Vibrate", supportedByConnectedDevices: true }, { type: "Rotate", supportedByConnectedDevices: false }]
     const state = {
         available: true,
         connected: true,
@@ -30,6 +32,8 @@ function createTool(overrides = {}) {
         stopActions: () => calls.stopActions++,
         stopAll: async () => calls.stopAll++,
         execute: async (operation, args) => calls.execute.push({ operation, args }),
+        getConnectedDevices: () => devices,
+        getFeatureCatalog: () => features,
         ...overrides,
     })
 
@@ -42,17 +46,21 @@ test("registers the Intiface tool with a structured schema", () => {
 
     assert.equal(tool.name, INTIFACE_FUNCTION_TOOL_NAME)
     assert.deepEqual(tool.parameters.required, ["operation"])
+    assert.ok(tool.parameters.properties.operation.enum.includes("connect_and_scan"))
+    assert.ok(tool.parameters.properties.operation.enum.includes("list_features"))
     assert.equal(tool.shouldRegister, undefined)
 })
 
 test("describes consensual roleplay use, available controls, and concurrency limits", () => {
     const { tool } = createTool()
 
-    assert.match(tool.description, /explicitly opted in/)
-    assert.match(tool.description, /asks to stop, pause, or indicates discomfort/)
-    assert.match(tool.description, /simultaneous per-motor levels/)
+    assert.match(tool.description, /explicitly consented/)
+    assert.match(tool.description, /ordinary conversation/)
+    assert.match(tool.description, /simultaneous multi-motor vibration/)
     assert.match(tool.description, /linear_speed/)
     assert.match(tool.description, /separate operation patterns cannot run concurrently/)
+    assert.match(tool.description, /only allowed action is connect_and_scan/)
+    assert.match(tool.description, /complete catalog of possible toy output features/)
 })
 
 test("valid vibration starts only after validation", async () => {
@@ -91,8 +99,45 @@ test("scan requires a server connection but not a discovered device", async () =
     const result = JSON.parse(await tool.action({ operation: "scan" }))
 
     assert.equal(result.ok, true)
+    assert.equal(result.devices[0].name, "Test device")
     assert.equal(calls.stopActions, 0)
     assert.deepEqual(calls.execute, [{ operation: "scan", args: { operation: "scan" } }])
+})
+
+test("connect_and_scan connects and returns discovered device features in one call", async () => {
+    const { tool, calls, state } = createTool()
+    state.available = false
+    state.connected = false
+
+    const result = JSON.parse(await tool.action({ operation: "connect_and_scan", server_address: "127.0.0.1:12345" }))
+
+    assert.equal(result.ok, true)
+    assert.equal(result.operation, "connect_and_scan")
+    assert.equal(result.devices[0].features[0].outputs[0].type, "Vibrate")
+    assert.deepEqual(calls.execute, [{
+        operation: "connect_and_scan",
+        args: { operation: "connect_and_scan", server_address: "127.0.0.1:12345" },
+    }])
+})
+
+test("full possible-feature catalog is returned only when explicitly requested", async () => {
+    const { tool, calls } = createTool()
+
+    const result = JSON.parse(await tool.action({ operation: "list_features" }))
+
+    assert.deepEqual(result.features, [
+        { type: "Vibrate", supportedByConnectedDevices: true },
+        { type: "Rotate", supportedByConnectedDevices: false },
+    ])
+    assert.deepEqual(calls.execute, [])
+})
+
+test("feature catalog cannot be requested before a toy is discovered", async () => {
+    const { tool, state } = createTool({ getConnectedDevices: () => [] })
+    state.available = false
+    state.connected = false
+
+    await assert.rejects(tool.action({ operation: "list_features" }), /call connect_and_scan first/)
 })
 
 test("invalid arguments do not interrupt an active command", async () => {

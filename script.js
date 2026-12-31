@@ -17,6 +17,8 @@ let buttplug
 let client
 let connector
 let device
+const discoveredDevices = new Map()
+let lastDeviceChangeAt = 0
 let intervalId // Kept for other intervals if any, but not for processMessage
 let disconnectTimerId = null
 let countdownIntervalId = null
@@ -94,6 +96,67 @@ function getDeviceOutputFeatures(type) {
 
 function deviceSupportsOutput(type) {
   return Boolean(device && device.hasOutput(type))
+}
+
+function getSupportedOperationsForDevice(target) {
+  return [
+    ["vibrate", buttplug.OutputType.Vibrate],
+    ["oscillate", buttplug.OutputType.Oscillate],
+    ["constrict", buttplug.OutputType.Constrict],
+    ["rotate", buttplug.OutputType.Rotate],
+    ["linear_pattern", buttplug.OutputType.HwPositionWithDuration],
+  ].filter(([, type]) => target.hasOutput(type)).map(([operation]) => operation)
+}
+
+function getConnectedDeviceInfo() {
+  const devices = new Map(discoveredDevices)
+  if (device && !devices.has(device.index)) devices.set(device.index, device)
+
+  return Array.from(devices.values()).map((target) => ({
+    index: target.index,
+    name: target.name,
+    active: target === device,
+    supportedOperations: getSupportedOperationsForDevice(target),
+    features: Array.from(target.features?.values() ?? []).map((feature, index) => ({
+      index: feature.index ?? index,
+      name: feature.name ?? `Feature ${index + 1}`,
+      outputs: Object.entries(buttplug.OutputType)
+        .filter(([name]) => !/^\d+$/.test(name))
+        .filter(([, type]) => feature.hasOutput(type))
+        .map(([type, outputType]) => {
+          const valueRange = feature.output(outputType)?.valueRange
+          return {
+            type,
+            ...(Array.isArray(valueRange) ? { valueRange: [...valueRange] } : {}),
+          }
+        }),
+    })).filter((feature) => feature.outputs.length > 0),
+  }))
+}
+
+function getPossibleDeviceFeatures() {
+  const devices = Array.from(discoveredDevices.values())
+  if (device && !devices.includes(device)) devices.push(device)
+
+  return Object.entries(buttplug.OutputType)
+    .filter(([name]) => !/^\d+$/.test(name))
+    .map(([type, outputType]) => ({
+      type,
+      supportedByConnectedDevices: devices.some((target) => target.hasOutput(outputType)),
+    }))
+}
+
+async function waitForDeviceDiscovery() {
+  const scanStartedAt = Date.now()
+  const minimumWaitMs = 1500
+  const quietPeriodMs = 750
+  const maximumWaitMs = 5000
+  // Buttplug scanning has no completion event, so return after discovery goes quiet or the wait is bounded.
+  while (Date.now() - scanStartedAt < maximumWaitMs) {
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const lastChange = Math.max(scanStartedAt, lastDeviceChangeAt)
+    if (Date.now() - scanStartedAt >= minimumWaitMs && Date.now() - lastChange >= quietPeriodMs) break
+  }
 }
 
 async function runDevicePercent(type, percent) {
@@ -338,6 +401,8 @@ async function disconnect() {
     remainingTimeOnPause = 0
     disconnectTime = 0
     await client.disconnect()
+    discoveredDevices.clear()
+    device = null
     updateStatus("Disconnected")
     $("#intiface-status-panel").removeClass("connected").addClass("disconnected")
     updateButtonStates(false)
@@ -521,6 +586,8 @@ function togglePauseTimer() {
 async function handleDeviceAdded(newDevice) {
   updateStatus("Device found!")
   device = newDevice // Store the device
+  discoveredDevices.set(newDevice.index, newDevice)
+  lastDeviceChangeAt = Date.now()
   const devicesEl = $("#intiface-devices")
   devicesEl.empty() // Clear previous devices
   const deviceDiv = $(`<div id="device-${device.index}"></div>`)
@@ -801,11 +868,17 @@ async function handleDeviceAdded(newDevice) {
   devicesEl.append(deviceDiv)
 }
 
-function handleDeviceRemoved() {
-    chatAnalyzer?.invalidate("Device was removed.")
+function handleDeviceRemoved(removedDevice) {
+  if (removedDevice && removedDevice.index !== undefined) discoveredDevices.delete(removedDevice.index)
+  else discoveredDevices.clear()
+  lastDeviceChangeAt = Date.now()
+  chatAnalyzer?.invalidate("Device was removed.")
   updateStatus("Device removed")
-  device = null
+  if (device === removedDevice || !discoveredDevices.has(device?.index)) {
+    device = Array.from(discoveredDevices.values()).at(-1) ?? null
+  }
   $("#intiface-devices").empty()
+  if (device) void handleDeviceAdded(device)
   stopActions()
 }
 
@@ -2139,9 +2212,21 @@ async function executeDeviceToolCommand(operation, args) {
         case "connect":
             await connect(args.server_address)
             return
+        case "connect_and_scan":
+            if (client?.connected) {
+                updateStatus("Scanning for devices...")
+                await client.startScanning()
+            } else {
+                await connect(args.server_address)
+            }
+            await waitForDeviceDiscovery()
+            return
         case "scan":
             await client.startScanning()
             updateStatus("Scanning for devices...")
+            await waitForDeviceDiscovery()
+            return
+        case "list_features":
             return
         case "vibrate":
             if (args.pattern !== undefined) {
@@ -2212,9 +2297,15 @@ const deviceAction = createIntifaceDeviceAction({
     stopActions,
     stopAll: stopAllNow,
     execute: executeDeviceToolCommand,
+    getConnectedDevices: getConnectedDeviceInfo,
+    getFeatureCatalog: getPossibleDeviceFeatures,
 })
 
 async function executeAnalysisDeviceCommand(command, isCurrent) {
+    if (command.operation === "connect_and_scan") {
+        await executeDeviceToolCommand(command.operation, command)
+        return true
+    }
     if (command.operation !== "stop") {
         validateIntifaceArguments(command, MIN_LINEAR_DURATION_MS, MAX_LINEAR_DURATION_MS)
         stopActions()
@@ -2499,6 +2590,7 @@ $(async () => {
       getInstructions: () => String($("#intiface-analysis-instructions").val()),
       getResponseLength: () => parseAnalysisResponseLength($("#intiface-analysis-response-tokens").val()),
       getDevice: () => client?.connected ? device : null,
+      getConnectedDevices: getConnectedDeviceInfo,
       getSupportedOperations: () => ["vibrate", "oscillate", "constrict", "rotate", "linear_pattern"].filter(supportsDeviceOperation),
       minimumDuration: MIN_LINEAR_DURATION_MS,
       maximumDuration: MAX_LINEAR_DURATION_MS,

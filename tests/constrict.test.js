@@ -49,7 +49,12 @@ function createHarness(supported = true) {
     const mockDevice = {
         index: 1,
         name: "Test device",
-        features: new Map(),
+        features: new Map([[0, {
+            index: 0,
+            name: "Main",
+            hasOutput: (type) => supported && type === buttplug.OutputType.Constrict,
+            output: () => ({ valueRange: [0, 1] }),
+        }]]),
         hasOutput: (type) => supported && type === buttplug.OutputType.Constrict,
         runOutput: async (command) => outputs.push(command),
     }
@@ -70,10 +75,29 @@ function createHarness(supported = true) {
         buttplug = injectedButtplug;
         client = { connected: true };
         device = injectedDevice;
-        globalThis.testApi = { handleDeviceAdded, executeCommand, executeAnalysisDeviceCommand, handleLinearPattern, stopActions, stopAllNow, REGEX_PATTERNS, getClient: () => client };
+        globalThis.testApi = { handleDeviceAdded, executeCommand, executeAnalysisDeviceCommand, handleLinearPattern, stopActions, stopAllNow, REGEX_PATTERNS, getClient: () => client, getConnectedDeviceInfo, getPossibleDeviceFeatures };
     `, Object.assign(context, { injectedButtplug: buttplug, injectedDevice: mockDevice }))
     return { api: context.testApi, tool, element, elements, mockDevice, outputs, timers, storage }
 }
+
+test("device inventory reports advertised outputs and identifies unsupported catalog entries", () => {
+    const { api } = createHarness()
+
+    assert.deepEqual(JSON.parse(JSON.stringify(api.getConnectedDeviceInfo())), [{
+        index: 1,
+        name: "Test device",
+        active: true,
+        supportedOperations: ["constrict"],
+        features: [{
+            index: 0,
+            name: "Main",
+            outputs: [{ type: "Constrict", valueRange: [0, 1] }],
+        }],
+    }])
+    const catalog = api.getPossibleDeviceFeatures()
+    assert.equal(catalog.find((feature) => feature.type === "Constrict").supportedByConnectedDevices, true)
+    assert.equal(catalog.find((feature) => feature.type === "Vibrate").supportedByConnectedDevices, false)
+})
 
 test("analysis mode prevents character tool calls", () => {
     const { tool, storage } = createHarness()

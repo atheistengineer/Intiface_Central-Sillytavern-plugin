@@ -81,13 +81,13 @@ export function createToolSchema(minimumDuration, maximumDuration) {
         properties: {
             operation: {
                 type: "string",
-                enum: ["connect", "scan", "stop", "vibrate", "oscillate", "constrict", "rotate", "linear", "linear_speed", "linear_pattern"],
+                enum: ["connect", "connect_and_scan", "scan", "list_features", "stop", "vibrate", "oscillate", "constrict", "rotate", "linear", "linear_speed", "linear_pattern"],
                 description: "The device operation to perform.",
             },
             server_address: {
                 type: "string",
                 minLength: 1,
-                description: "Intiface Central WebSocket host and port for connect, such as 127.0.0.1:12345. The configured address is used when omitted.",
+                description: "Intiface Central WebSocket host and port for connect or connect_and_scan, such as 127.0.0.1:12345. The configured address is used when omitted.",
             },
             intensity: {
                 ...percent,
@@ -216,11 +216,13 @@ export function validateIntifaceArguments(args, minimumDuration, maximumDuration
 
     switch (operation) {
         case "connect":
+        case "connect_and_scan":
             if (args.server_address !== undefined && (typeof args.server_address !== "string" || !args.server_address.trim())) {
                 throw new Error('"server_address" must be a non-empty string.')
             }
             return
         case "scan":
+        case "list_features":
         case "stop":
             return
         case "vibrate":
@@ -288,20 +290,42 @@ export function createIntifaceDeviceAction({
     stopActions,
     stopAll,
     execute,
+    getConnectedDevices = () => [],
+    getFeatureCatalog = () => [],
 }) {
     return async (args) => {
         validateIntifaceArguments(args, minimumDuration, maximumDuration)
 
+        if (args.operation === "list_features") {
+            if (!isConnected() || getConnectedDevices().length === 0) {
+                throw new Error("No toy is connected; call connect_and_scan first.")
+            }
+            return JSON.stringify({ ok: true, operation: "list_features", features: getFeatureCatalog() })
+        }
         if (args.operation === "connect") {
             await execute(args.operation, args)
             return JSON.stringify({ ok: true, operation: "connect", message: "Connected to Intiface Central and started scanning." })
+        }
+        if (args.operation === "connect_and_scan") {
+            await execute(args.operation, args)
+            return JSON.stringify({
+                ok: true,
+                operation: "connect_and_scan",
+                devices: getConnectedDevices(),
+                message: "Connection and scan finished. The devices array contains discovered devices and their advertised features.",
+            })
         }
         if (!isConnected()) {
             throw new Error("Intiface Central is not connected.")
         }
         if (args.operation === "scan") {
             await execute(args.operation, args)
-            return JSON.stringify({ ok: true, operation: "scan", message: "Device scan started." })
+            return JSON.stringify({
+                ok: true,
+                operation: "scan",
+                devices: getConnectedDevices(),
+                message: "Device scan finished. The devices array contains discovered devices and their advertised features.",
+            })
         }
         if (args.operation === "stop") {
             await stopAll()
@@ -341,7 +365,8 @@ export function registerIntifaceDeviceTool({
         description: [
             "Use this tool to make adult roleplay more immersive with physical feedback when the scene would benefit from it. Assume that the user has explicitly consented if the device is connected to Intiface Central.",
             "Do not activate the device for a scene involving ordinary conversation.",
-            "Use connect to connect to Intiface Central (server_address is optional when configured); use scan to discover devices if needed. Unsupported operations fail, so only use operations supported by the connected toy.",
+            "If no toy is listed in the latest tool result, your only allowed action is connect_and_scan to connect to Intiface Central and scan for devices (server_address is optional when configured); do not request a feature catalog or device control. The result returns discovered devices and their advertised features. Use scan to refresh that inventory when already connected.",
+            "Once a toy is connected, use list_features only when you need the complete catalog of possible toy output features, including features unsupported by connected devices; the catalog is returned by the tool and is not included in these instructions. Only request controls advertised by the intended device.",
             "Use stop to halt all device output immediately.",
             "Use oscillate, constrict, or rotate with intensity for one level, or pattern with interval and optional loop for timed levels, and optional interpolate (linear or smooth) to ramp between them instead of stepping. Change rotation direction by toggling from true to false.",
             "Use linear with start_position, end_position, and duration for one movement; use linear_speed with start_position, end_position, start_duration, end_duration, and steps for a speed ramp; or use linear_pattern with segments containing start, end, durations, and optional segment loop, plus optional repeat.",
@@ -351,7 +376,11 @@ export function registerIntifaceDeviceTool({
         parameters: createToolSchema(minimumDuration, maximumDuration),
         action: action ?? createIntifaceDeviceAction({ minimumDuration, maximumDuration, ...dependencies }),
         ...(shouldRegister ? { shouldRegister } : {}),
-        formatMessage: ({ operation }) =>
-            operation === "stop" ? "Stopping Intiface device output..." : `Controlling Intiface device: ${operation}...`,
+        formatMessage: ({ operation }) => {
+            if (operation === "stop") return "Stopping Intiface device output..."
+            if (operation === "connect_and_scan") return "Connecting to Intiface Central and discovering devices..."
+            if (operation === "list_features") return "Listing possible toy features..."
+            return `Controlling Intiface device: ${operation}...`
+        },
     })
 }

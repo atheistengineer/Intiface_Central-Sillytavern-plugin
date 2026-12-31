@@ -89,6 +89,11 @@ export function createToolSchema(minimumDuration, maximumDuration) {
                 minLength: 1,
                 description: "Intiface Central WebSocket host and port for connect or connect_and_scan, such as 127.0.0.1:12345. The configured address is used when omitted.",
             },
+            device_index: {
+                type: "integer",
+                minimum: 0,
+                description: "Optional device index from discovery for a movement operation. If omitted, use the active device when compatible, otherwise another compatible connected device. Stop always stops all devices.",
+            },
             intensity: {
                 ...percent,
                 description: "Immediate intensity from 0 to 100 for vibrate, oscillate, constrict, or rotate.",
@@ -210,6 +215,13 @@ export function validateIntifaceArguments(args, minimumDuration, maximumDuration
         throw new Error('"operation" is required.')
     }
 
+    if (args.device_index !== undefined) {
+        requireInteger(args.device_index, "device_index", 0)
+        if (![...PATTERN_OPERATIONS, "linear", "linear_speed", "linear_pattern", "stop"].includes(operation)) {
+            throw new Error('"device_index" is only supported for movement operations or stop.')
+        }
+    }
+
     if (PATTERN_OPERATIONS.includes(operation) && args.interpolate !== undefined && !INTERPOLATION_MODES.includes(args.interpolate)) {
         throw new Error(`"interpolate" must be one of: ${INTERPOLATION_MODES.join(", ")}.`)
     }
@@ -284,16 +296,17 @@ export function validateIntifaceArguments(args, minimumDuration, maximumDuration
 export function createIntifaceDeviceAction({
     minimumDuration,
     maximumDuration,
-    isAvailable,
     isConnected,
-    supports,
+    resolveDevice,
     stopActions,
     stopAll,
+    stopDevice,
     execute,
     getConnectedDevices = () => [],
     getFeatureCatalog = () => [],
 }) {
-    return async (args) => {
+    let previousDevice = null
+    return async (args, isCurrent = () => true) => {
         validateIntifaceArguments(args, minimumDuration, maximumDuration)
 
         if (args.operation === "list_features") {
@@ -329,18 +342,22 @@ export function createIntifaceDeviceAction({
         }
         if (args.operation === "stop") {
             await stopAll()
+            previousDevice = null
             return JSON.stringify({ ok: true, operation: "stop", message: "All device output and active patterns were stopped." })
         }
-        if (!isAvailable()) {
-            throw new Error("Intiface Central is not connected to a device.")
-        }
-        if (!supports(args.operation)) {
-            throw new Error(`The connected device does not support the "${args.operation}" operation.`)
-        }
-
+        const target = resolveDevice(args.operation, args.device_index)
         stopActions()
-        await execute(args.operation, args)
-        return JSON.stringify({ ok: true, operation: args.operation, message: `${args.operation} command started.` })
+        if (previousDevice && previousDevice !== target) {
+            await stopDevice(previousDevice)
+            if (!isCurrent()) return false
+            if (!isConnected() || resolveDevice(args.operation, target.index) !== target) {
+                throw new Error("The selected device changed or disconnected before the command started.")
+            }
+        }
+        if (!isCurrent()) return false
+        previousDevice = target
+        await execute(args.operation, args, target)
+        return JSON.stringify({ ok: true, operation: args.operation, device_index: target.index, device_name: target.name, message: `${args.operation} command started.` })
     }
 }
 
@@ -367,10 +384,12 @@ export function registerIntifaceDeviceTool({
             "Do not activate the device for a scene involving ordinary conversation.",
             "If no toy is listed in the latest tool result, your only allowed action is connect_and_scan to connect to Intiface Central and scan for devices (server_address is optional when configured); do not request a feature catalog or device control. The result returns discovered devices and their advertised features. Use scan to refresh that inventory when already connected.",
             "Once a toy is connected, use list_features only when you need the complete catalog of possible toy output features, including features unsupported by connected devices; the catalog is returned by the tool and is not included in these instructions. Only request controls advertised by the intended device.",
+            "For movement operations, pass device_index from the discovered device list to choose a toy. If omitted, the active toy is used when compatible, otherwise the first compatible toy is selected. Check the returned device_index to see which toy was chosen.",
             "Use stop to halt all device output immediately.",
             "Use oscillate, constrict, or rotate with intensity for one level, or pattern with interval and optional loop for timed levels, and optional interpolate (linear or smooth) to ramp between them instead of stepping. Change rotation direction by toggling from true to false.",
             "Use linear with start_position, end_position, and duration for one movement; use linear_speed with start_position, end_position, start_duration, end_duration, and steps for a speed ramp; or use linear_pattern with segments containing start, end, durations, and optional segment loop, plus optional repeat.",
             "This tool accepts one operation per call. Starting a new tool command cancels active scheduled patterns, so separate operation patterns cannot run concurrently through this tool. Use a vibration motors array or per-step motor arrays for supported simultaneous multi-motor vibration; do not imply that independent vibration, rotation, constriction, oscillation, or linear patterns can overlap.",
+            "When switching the target device, the previously controlled device is stopped before starting the new command.",
             "Choose brief, appropriately gentle feedback that fits the scene, use bounded loops when possible, and do not claim to know what the user physically feels.",
         ].join(" "),
         parameters: createToolSchema(minimumDuration, maximumDuration),

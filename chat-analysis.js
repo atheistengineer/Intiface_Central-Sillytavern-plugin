@@ -109,6 +109,7 @@ export function createChatAnalyzer({ getContext, isEnabled, getInstructions, get
         const lastText = message.mes
         const supported = hasDevice ? getSupportedOperations() : []
         const connectedDevices = hasDevice ? getConnectedDevices() : []
+        const deviceSnapshot = JSON.stringify(connectedDevices)
         const recent = hasDevice ? chat.filter((item) => !item.is_system && typeof item.mes === "string" && item.mes.trim())
             .slice(-6)
             .map((item) => ({ role: item.is_user ? "user" : "character", name: item.name, text: item.mes.slice(-2000) })) : []
@@ -116,6 +117,7 @@ export function createChatAnalyzer({ getContext, isEnabled, getInstructions, get
             const current = getContext()
             if (!isEnabled()) return "Analysis mode was disabled."
             if (getDevice() !== device) return "Device changed or disconnected."
+            if (hasDevice && JSON.stringify(getConnectedDevices()) !== deviceSnapshot) return "Connected devices or capabilities changed."
             if (current.mainApi !== context.mainApi) return "Generation API changed."
             if (current.chatId !== chatId || current.chat !== chat) return "Chat changed."
             if (current.chat.length - 1 !== messageId || current.chat[messageId] !== message || message.mes !== lastText) return "Chat message changed."
@@ -138,7 +140,7 @@ export function createChatAnalyzer({ getContext, isEnabled, getInstructions, get
                     "For intensity patterns, choose unpredictable durations between 500 and 5000 milliseconds per step. Provide an interval array with one duration for each pattern step; the durations repeat with each loop.",
                     "For linear devices use {\"operation\":\"linear_pattern\",\"segments\":[{\"start\":0,\"end\":100,\"durations\":[500,600],\"loop\":5}],\"repeat\":false}.",
                     "The Intiface tool schema in the request describes the available tool's general capabilities, not a tool you can call here. Return only the analysis JSON described above, using supportedOperations and the stricter analysis limits below; connect, scan, immediate controls, and linear speed ramps are not analysis responses.",
-                    "Use connectedDevices to understand the discovered devices and their advertised output features. supportedOperations is authoritative for the active device; never infer support from a feature name or from another device.",
+                    "Use connectedDevices to understand the discovered devices and their advertised output features. supportedOperations is the union across connected devices. Optionally include device_index from connectedDevices to select a device supporting the chosen operation; without it the active compatible device, or the first compatible device, is selected.",
                     "Only use supported operations. Intensities are 0-100; interval is milliseconds. Use 1-20 steps, interval 100-10000, loop 1-5, and total duration at most 60000 ms.",
                     "The suction toy might use constriction to represent suction effects with options from 0-7. Use this feature too if it's available..", 
                     "For linear patterns use 1-10 segments and 1-10 durations per segment, each between 100 and 60000 ms; each segment loop is 1-5 and the total duration must not exceed 60000 ms. Never repeat.",
@@ -215,6 +217,12 @@ export function createChatAnalyzer({ getContext, isEnabled, getInstructions, get
             if (command.operation !== "stop") {
                 if (![...PATTERN_OPERATIONS, "linear_pattern"].includes(command.operation) || !supported.includes(command.operation)) {
                     throw new Error("Analysis selected an unsupported operation.")
+                }
+                if (command.device_index !== undefined) {
+                    if (!Number.isSafeInteger(command.device_index) || command.device_index < 0 ||
+                        !connectedDevices.some((item) => item.index === command.device_index && item.supportedOperations.includes(command.operation))) {
+                        throw new Error("Analysis selected an invalid device or unsupported operation for that device.")
+                    }
                 }
                 if (command.operation === "linear_pattern") {
                     if (command.repeat === true || !Array.isArray(command.segments) || command.segments.length < 1 ||

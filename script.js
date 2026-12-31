@@ -89,9 +89,9 @@ function applyMaxRotate(value) {
   return Math.min(value, maxRotate)
 }
 
-function getDeviceOutputFeatures(type) {
-  if (!device || !device.features) return []
-  return Array.from(device.features.values()).filter((feature) => feature.hasOutput(type))
+function getDeviceOutputFeatures(type, target = device) {
+  if (!target || !target.features) return []
+  return Array.from(target.features.values()).filter((feature) => feature.hasOutput(type))
 }
 
 function deviceSupportsOutput(type) {
@@ -159,13 +159,13 @@ async function waitForDeviceDiscovery() {
   }
 }
 
-async function runDevicePercent(type, percent) {
-  await device.runOutput(buttplug.DeviceOutput[type].percent(percent))
+async function runDevicePercent(type, percent, target = device) {
+  await target.runOutput(buttplug.DeviceOutput[type].percent(percent))
 }
 
-async function runVibrateValues(values, features = getDeviceOutputFeatures(buttplug.OutputType.Vibrate)) {
+async function runVibrateValues(values, features = getDeviceOutputFeatures(buttplug.OutputType.Vibrate), target = device) {
   if (features.length === 0) {
-    await runDevicePercent("Vibrate", values[0] / 100)
+    await runDevicePercent("Vibrate", values[0] / 100, target)
     return
   }
 
@@ -177,10 +177,10 @@ async function runVibrateValues(values, features = getDeviceOutputFeatures(buttp
   )
 }
 
-async function runRotate(percent, clockwise = true) {
-  const features = getDeviceOutputFeatures(buttplug.OutputType.Rotate)
+async function runRotate(percent, clockwise = true, target = device) {
+  const features = getDeviceOutputFeatures(buttplug.OutputType.Rotate, target)
   if (features.length === 0) {
-    await runDevicePercent("Rotate", percent)
+    await runDevicePercent("Rotate", percent, target)
     return
   }
 
@@ -197,8 +197,8 @@ async function runRotate(percent, clockwise = true) {
   )
 }
 
-async function runLinear(position, duration) {
-  await device.runOutput(buttplug.DeviceOutput.PositionWithDuration.percent(position, duration))
+async function runLinear(position, duration, target = device) {
+  await target.runOutput(buttplug.DeviceOutput.PositionWithDuration.percent(position, duration))
 }
 
 // Linear safety limits: positions are always clamped to 0-100, durations to MIN..MAX.
@@ -1657,7 +1657,7 @@ function schedulePatternStep({ interval, ramp, output, isCurrent, setTimer, next
 // COMMAND HANDLERS
 // -------------------------------------------------------------------------
 
-function handleLinearPattern(command) {
+function handleLinearPattern(command, target = device) {
     const generation = ++patternGenerations.linear
     const segments = command.segments
     const repeat = command.repeat === true
@@ -1715,15 +1715,17 @@ function handleLinearPattern(command) {
         const duration = durations[durationIndex]
         const targetPos = isAtStart ? endPos : startPos
 
-        $("#start-pos-slider").val(startPos).trigger("input")
-        $("#end-pos-slider").val(endPos).trigger("input")
-        $("#duration-input").val(duration).trigger("input")
+        if (target === device) {
+            $("#start-pos-slider").val(startPos).trigger("input")
+            $("#end-pos-slider").val(endPos).trigger("input")
+            $("#duration-input").val(duration).trigger("input")
+        }
         updateStatus(
             `Segment ${segmentIndex + 1}, Loop ${loopIndex + 1}: Stroking to ${targetPos}% over ${duration}ms`,
         )
 
         try {
-            await runLinear(targetPos / 100, duration)
+            await runLinear(targetPos / 100, duration, target)
             if (generation !== patternGenerations.linear) return
             isAtStart = !isAtStart
             durationIndex++
@@ -1747,7 +1749,7 @@ function handleLinearPattern(command) {
     }
 }
 
-async function handleArrayVibrate(speeds) {
+async function handleArrayVibrate(speeds, target = device) {
     if (Array.isArray(speeds)) {
     const normalizedSpeeds = speeds.map((s, index) => {
         const intensity = Number.parseInt(s, 10)
@@ -1756,16 +1758,18 @@ async function handleArrayVibrate(speeds) {
     })
 
     // Update sliders on UI
-    normalizedSpeeds.forEach((speed, index) => {
-        $(`#vibrate-slider-${index}`).val(speed)
-    })
+    if (target === device) {
+        normalizedSpeeds.forEach((speed, index) => {
+            $(`#vibrate-slider-${index}`).val(speed)
+        })
+    }
 
-    await runVibrateValues(normalizedSpeeds)
+    await runVibrateValues(normalizedSpeeds, getDeviceOutputFeatures(buttplug.OutputType.Vibrate, target), target)
     updateStatus(`Vibrating with pattern: [${normalizedSpeeds.join(", ")}]%`)
     }
 }
 
-async function handleMultiVibrate(command) {
+async function handleMultiVibrate(command, target = device) {
     if (command.pattern && Array.isArray(command.pattern) && command.interval) {
         const generation = ++patternGenerations.vibrate
         const pattern = command.pattern
@@ -1775,11 +1779,11 @@ async function handleMultiVibrate(command) {
         const getLevels = (step) => getVibrateLevels(step, motorCount)
         const sendLevels = async (values) => {
           if (motorCount) {
-            values.forEach((speed, index) => $(`#vibrate-slider-${index}`).val(speed))
-            await runVibrateValues(values)
+            if (target === device) values.forEach((speed, index) => $(`#vibrate-slider-${index}`).val(speed))
+            await runVibrateValues(values, getDeviceOutputFeatures(buttplug.OutputType.Vibrate, target), target)
           } else {
-            $(".vibrate-slider").val(values[0])
-            await runDevicePercent("Vibrate", values[0] / 100)
+            if (target === device) $(".vibrate-slider").val(values[0])
+            await runDevicePercent("Vibrate", values[0] / 100, target)
           }
         }
         const output = createPatternOutput(sendLevels)
@@ -1795,7 +1799,7 @@ async function handleMultiVibrate(command) {
             if (loopCount && currentLoop >= loopCount) {
               if (vibrateIntervalId) clearTimeout(vibrateIntervalId)
               vibrateIntervalId = null
-              await runDevicePercent("Vibrate", 0)
+              await runDevicePercent("Vibrate", 0, target)
               updateStatus("Vibration pattern finished")
               $("#intiface-interval-display").text("Interval: N/A")
               return
@@ -1815,19 +1819,21 @@ async function handleMultiVibrate(command) {
             })
 
             // Update sliders on UI
-            normalizedSpeeds.forEach((speed, index) => {
-              $(`#vibrate-slider-${index}`).val(speed)
-            })
+            if (target === device) {
+              normalizedSpeeds.forEach((speed, index) => {
+                $(`#vibrate-slider-${index}`).val(speed)
+              })
+            }
 
-            await runVibrateValues(normalizedSpeeds)
+            await runVibrateValues(normalizedSpeeds, getDeviceOutputFeatures(buttplug.OutputType.Vibrate, target), target)
             updateStatus(`Vibrating with pattern: [${normalizedSpeeds.join(", ")}]%`)
           } else {
             // It's a single intensity for all motors (backward compatibility)
             const intensity = patternStep
             if (!isNaN(intensity) && intensity >= 0 && intensity <= 100) {
               const cappedIntensity = applyMaxVibrate(intensity, 0)
-              $(".vibrate-slider").val(cappedIntensity)
-              await runDevicePercent("Vibrate", cappedIntensity / 100)
+              if (target === device) $(".vibrate-slider").val(cappedIntensity)
+              await runDevicePercent("Vibrate", cappedIntensity / 100, target)
               updateStatus(`Vibrating at ${cappedIntensity}% (Pattern)`)
             }
           }
@@ -1859,12 +1865,12 @@ async function handleMultiVibrate(command) {
       }
 }
 
-async function handleSingleVibrate(intensity) {
+async function handleSingleVibrate(intensity, target = device) {
     if (!isNaN(intensity) && intensity >= 0 && intensity <= 100) {
       const cappedIntensity = applyMaxVibrate(intensity, 0)
-      $(".vibrate-slider").val(cappedIntensity)
+      if (target === device) $(".vibrate-slider").val(cappedIntensity)
       try {
-        await runDevicePercent("Vibrate", cappedIntensity / 100)
+        await runDevicePercent("Vibrate", cappedIntensity / 100, target)
         updateStatus(`Vibrating at ${cappedIntensity}%`)
       } catch (e) {
         updateStatus(`Vibrate command failed: ${e.message}`, true)
@@ -1872,7 +1878,7 @@ async function handleSingleVibrate(intensity) {
     }
 }
 
-async function handleMultiOscillate(command) {
+async function handleMultiOscillate(command, target = device) {
     if (command.pattern && Array.isArray(command.pattern) && command.interval) {
         const generation = ++patternGenerations.oscillate
         const pattern = command.pattern
@@ -1881,9 +1887,9 @@ async function handleMultiOscillate(command) {
         const getLevels = (step) => getScalarLevels(step, applyMaxOscillate)
         // No slider "input" event here: its handler would send every sample twice.
         const sendLevels = async ([value]) => {
-          $("#oscillate-slider").val(value)
+          if (target === device) $("#oscillate-slider").val(value)
           try {
-            await runDevicePercent("Oscillate", value / 100)
+            await runDevicePercent("Oscillate", value / 100, target)
           } catch (e) {
             output.forget() // Let the next point retry.
           }
@@ -1901,7 +1907,7 @@ async function handleMultiOscillate(command) {
               if (oscillateIntervalId) clearTimeout(oscillateIntervalId)
               oscillateIntervalId = null
               try {
-                await runDevicePercent("Oscillate", 0)
+                await runDevicePercent("Oscillate", 0, target)
               } catch (e) {
                 /* Ignore */
               }
@@ -1917,9 +1923,9 @@ async function handleMultiOscillate(command) {
             updateStatus(`Oscillating at ${point[0]}% (Pattern)`)
           } else if (!isNaN(intensity) && intensity >= 0 && intensity <= 100) {
             const cappedIntensity = applyMaxOscillate(intensity)
-            $("#oscillate-slider").val(cappedIntensity).trigger("input")
+            if (target === device) $("#oscillate-slider").val(cappedIntensity)
             try {
-              await runDevicePercent("Oscillate", cappedIntensity / 100)
+              await runDevicePercent("Oscillate", cappedIntensity / 100, target)
             } catch (e) {
               /* Ignore */
             }
@@ -1952,7 +1958,7 @@ async function handleMultiOscillate(command) {
       }
 }
 
-async function handleMultiRotate(command) {
+async function handleMultiRotate(command, target = device) {
     if (command.pattern && Array.isArray(command.pattern) && command.interval) {
         const generation = ++patternGenerations.rotate
         const pattern = command.pattern
@@ -1961,9 +1967,9 @@ async function handleMultiRotate(command) {
         const clockwise = command.clockwise !== false
         const getLevels = (step) => getScalarLevels(step, applyMaxRotate)
         const sendLevels = async ([value]) => {
-          $("#rotate-slider").val(value)
+          if (target === device) $("#rotate-slider").val(value)
           try {
-            await runRotate(value / 100, clockwise)
+            await runRotate(value / 100, clockwise, target)
           } catch (e) {
             output.forget() // Let the next point retry.
           }
@@ -1981,7 +1987,7 @@ async function handleMultiRotate(command) {
               if (rotateIntervalId) clearTimeout(rotateIntervalId)
               rotateIntervalId = null
               try {
-                await runRotate(0, clockwise)
+                await runRotate(0, clockwise, target)
               } catch (e) {
                 /* Ignore */
               }
@@ -1997,9 +2003,9 @@ async function handleMultiRotate(command) {
             updateStatus(`Rotating at ${point[0]}% (Pattern)`)
           } else if (!isNaN(intensity) && intensity >= 0 && intensity <= 100) {
             const cappedIntensity = applyMaxRotate(intensity)
-            $("#rotate-slider").val(cappedIntensity).trigger("input")
+            if (target === device) $("#rotate-slider").val(cappedIntensity)
             try {
-              await runRotate(cappedIntensity / 100, clockwise)
+              await runRotate(cappedIntensity / 100, clockwise, target)
             } catch (e) {
               /* Ignore */
             }
@@ -2032,12 +2038,12 @@ async function handleMultiRotate(command) {
       }
 }
 
-async function handleSingleRotate(intensity, clockwise = true) {
+async function handleSingleRotate(intensity, clockwise = true, target = device) {
     if (!isNaN(intensity) && intensity >= 0 && intensity <= 100) {
       const cappedIntensity = applyMaxRotate(intensity)
-      $("#rotate-slider").val(cappedIntensity).trigger("input")
+      if (target === device) $("#rotate-slider").val(cappedIntensity)
       try {
-        await runRotate(cappedIntensity / 100, clockwise)
+        await runRotate(cappedIntensity / 100, clockwise, target)
         updateStatus(`Rotating at ${cappedIntensity}%`)
       } catch (e) {
         // Don't worry about it, some devices don't support this.
@@ -2045,12 +2051,12 @@ async function handleSingleRotate(intensity, clockwise = true) {
     }
 }
 
-async function handleSingleOscillate(intensity) {
+async function handleSingleOscillate(intensity, target = device) {
     if (!isNaN(intensity) && intensity >= 0 && intensity <= 100) {
       const cappedIntensity = applyMaxOscillate(intensity)
-      $("#oscillate-slider").val(cappedIntensity).trigger("input")
+      if (target === device) $("#oscillate-slider").val(cappedIntensity)
       try {
-        await runDevicePercent("Oscillate", cappedIntensity / 100)
+        await runDevicePercent("Oscillate", cappedIntensity / 100, target)
         updateStatus(`Oscillating at ${cappedIntensity}%`)
       } catch (e) {
         // Don't worry about it, some devices don't support this.
@@ -2065,17 +2071,17 @@ function stopConstrictPattern() {
     $("#intiface-constrict-interval-display").text("Constrict Interval: N/A")
 }
 
-async function handleSingleConstrict(intensity) {
+async function handleSingleConstrict(intensity, target = device) {
     if (!Number.isFinite(intensity) || intensity < 0 || intensity > 100) {
         throw new Error("Constrict intensity must be between 0 and 100.")
     }
     const cappedIntensity = applyMaxConstrict(intensity)
-    $("#constrict-slider").val(cappedIntensity)
-    await runDevicePercent("Constrict", cappedIntensity / 100)
+    if (target === device) $("#constrict-slider").val(cappedIntensity)
+    await runDevicePercent("Constrict", cappedIntensity / 100, target)
     updateStatus(`Constricting at ${cappedIntensity}%`)
 }
 
-async function handleMultiConstrict(command) {
+async function handleMultiConstrict(command, target = device) {
     if (!Array.isArray(command.pattern) || !command.pattern.length ||
         command.pattern.some((value) => typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 100)) {
         throw new Error("Constrict pattern must contain intensities between 0 and 100.")
@@ -2091,8 +2097,8 @@ async function handleMultiConstrict(command) {
     let loops = 0
     const getLevels = (value) => getScalarLevels(value, applyMaxConstrict)
     const sendLevels = async ([value]) => {
-        $("#constrict-slider").val(value)
-        await runDevicePercent("Constrict", value / 100)
+        if (target === device) $("#constrict-slider").val(value)
+        await runDevicePercent("Constrict", value / 100, target)
     }
     const output = createPatternOutput(sendLevels)
     const reportFailure = (e) => updateStatus(`Constrict pattern failed: ${e.message}`, true)
@@ -2102,7 +2108,7 @@ async function handleMultiConstrict(command) {
             index = 0
             loops++
             if (command.loop !== undefined && loops >= command.loop) {
-                await handleSingleConstrict(0)
+                await handleSingleConstrict(0, target)
                 if (generation === constrictPatternGeneration) {
                     $("#intiface-constrict-interval-display").text("Constrict Interval: N/A")
                     updateStatus("Constriction pattern finished")
@@ -2115,7 +2121,7 @@ async function handleMultiConstrict(command) {
             await output.send(point)
             updateStatus(`Constricting at ${point[0]}%`)
         } else {
-            await handleSingleConstrict(command.pattern[index])
+            await handleSingleConstrict(command.pattern[index], target)
         }
         if (generation !== constrictPatternGeneration) return
         const interval = intervals[index % intervals.length]
@@ -2142,19 +2148,21 @@ async function handleMultiConstrict(command) {
     await step()
 }
 
-function handleLinear(startPos, endPos, duration) {
+function handleLinear(startPos, endPos, duration, target = device) {
     startPos = clampLinearPosition(startPos)
     endPos = clampLinearPosition(endPos)
     duration = clampLinearDuration(duration)
     if (!isNaN(startPos) && !isNaN(endPos)) {
       updateStatus(`Linear command received: ${startPos}-${endPos}% over ${duration}ms`)
-      $("#start-pos-slider").val(startPos).trigger("input")
-      $("#end-pos-slider").val(endPos).trigger("input")
-      $("#duration-input").val(duration).trigger("input")
+      if (target === device) {
+        $("#start-pos-slider").val(startPos).trigger("input")
+        $("#end-pos-slider").val(endPos).trigger("input")
+        $("#duration-input").val(duration).trigger("input")
+      }
 
       let isAtStart = true
       const move = () =>
-        runLinear(isAtStart ? endPos / 100 : startPos / 100, duration).catch((e) => {
+        runLinear(isAtStart ? endPos / 100 : startPos / 100, duration, target).catch((e) => {
           const errorMsg = `Linear command failed: ${e.message}`
           console.error(errorMsg, e)
           updateStatus(errorMsg, true)
@@ -2168,30 +2176,34 @@ function handleLinear(startPos, endPos, duration) {
     }
 }
 
-function handleLinearSpeed(startPos, endPos, startDur, endDur, steps) {
+function handleLinearSpeed(startPos, endPos, startDur, endDur, steps, target = device) {
     startPos = clampLinearPosition(startPos)
     endPos = clampLinearPosition(endPos)
     startDur = clampLinearDuration(startDur)
     endDur = clampLinearDuration(endDur)
     steps = Number.parseInt(steps, 10)
     if (!isNaN(startPos) && !isNaN(endPos) && !isNaN(steps) && steps > 1) {
-      $("#start-pos-slider").val(startPos).trigger("input")
-      $("#end-pos-slider").val(endPos).trigger("input")
+      if (target === device) {
+        $("#start-pos-slider").val(startPos).trigger("input")
+        $("#end-pos-slider").val(endPos).trigger("input")
+      }
 
       let isAtStart = true
       let currentStep = 0
+      const generation = patternGenerations.linear
       isStroking = true
 
       const strokerLoop = async () => {
-        if (!isStroking) return
+        if (!isStroking || generation !== patternGenerations.linear) return
         const progress = currentStep / (steps - 1)
         const duration = Math.round(startDur + (endDur - startDur) * progress)
-        $("#duration-input").val(duration).trigger("input")
+        if (target === device) $("#duration-input").val(duration).trigger("input")
         updateStatus(`Stroking. Duration: ${duration}ms`)
         const targetPos = isAtStart ? endPos / 100 : startPos / 100
         try {
-          await runLinear(targetPos, duration)
+          await runLinear(targetPos, duration, target)
           await new Promise((resolve) => setTimeout(resolve, duration))
+          if (!isStroking || generation !== patternGenerations.linear) return
           isAtStart = !isAtStart
           currentStep++
           if (currentStep >= steps) currentStep = 0
@@ -2207,7 +2219,7 @@ function handleLinearSpeed(startPos, endPos, startDur, endDur, steps) {
     }
 }
 
-async function executeDeviceToolCommand(operation, args) {
+async function executeDeviceToolCommand(operation, args, target) {
     switch (operation) {
         case "connect":
             await connect(args.server_address)
@@ -2230,36 +2242,36 @@ async function executeDeviceToolCommand(operation, args) {
             return
         case "vibrate":
             if (args.pattern !== undefined) {
-                await handleMultiVibrate(args)
+                await handleMultiVibrate(args, target)
             } else if (args.motors !== undefined) {
-                await handleArrayVibrate(args.motors)
+                await handleArrayVibrate(args.motors, target)
             } else {
-                await handleSingleVibrate(Number(args.intensity))
+                await handleSingleVibrate(Number(args.intensity), target)
             }
             return
         case "oscillate":
             if (args.pattern !== undefined) {
-                await handleMultiOscillate(args)
+                await handleMultiOscillate(args, target)
             } else {
-                await handleSingleOscillate(Number(args.intensity))
+                await handleSingleOscillate(Number(args.intensity), target)
             }
             return
         case "constrict":
             if (args.pattern !== undefined) {
-                await handleMultiConstrict(args)
+                await handleMultiConstrict(args, target)
             } else {
-                await handleSingleConstrict(args.intensity)
+                await handleSingleConstrict(args.intensity, target)
             }
             return
         case "rotate":
             if (args.pattern !== undefined) {
-                await handleMultiRotate(args)
+                await handleMultiRotate(args, target)
             } else {
-                await handleSingleRotate(Number(args.intensity), args.clockwise !== false)
+                await handleSingleRotate(Number(args.intensity), args.clockwise !== false, target)
             }
             return
         case "linear":
-            handleLinear(Number(args.start_position), Number(args.end_position), Number(args.duration))
+            handleLinear(Number(args.start_position), Number(args.end_position), Number(args.duration), target)
             return
         case "linear_speed":
             handleLinearSpeed(
@@ -2268,10 +2280,11 @@ async function executeDeviceToolCommand(operation, args) {
                 Number(args.start_duration),
                 Number(args.end_duration),
                 Number(args.steps),
+                target,
             )
             return
         case "linear_pattern":
-            handleLinearPattern(args)
+            handleLinearPattern(args, target)
             return
     }
 }
@@ -2280,22 +2293,49 @@ function isAnalysisEnabled() {
     return localStorage.getItem("intiface-control-mode") === "analysis"
 }
 
-function supportsDeviceOperation(operation) {
-    if (operation === "vibrate") return deviceSupportsOutput(buttplug.OutputType.Vibrate)
-    if (operation === "oscillate") return deviceSupportsOutput(buttplug.OutputType.Oscillate)
-    if (operation === "constrict") return deviceSupportsOutput(buttplug.OutputType.Constrict)
-    if (operation === "rotate") return deviceSupportsOutput(buttplug.OutputType.Rotate)
-    return deviceSupportsOutput(buttplug.OutputType.HwPositionWithDuration)
+function supportsDeviceOperation(operation, target = device) {
+    const type = {
+        vibrate: buttplug.OutputType.Vibrate,
+        oscillate: buttplug.OutputType.Oscillate,
+        constrict: buttplug.OutputType.Constrict,
+        rotate: buttplug.OutputType.Rotate,
+        linear: buttplug.OutputType.HwPositionWithDuration,
+        linear_speed: buttplug.OutputType.HwPositionWithDuration,
+        linear_pattern: buttplug.OutputType.HwPositionWithDuration,
+    }[operation]
+    return type !== undefined && Boolean(target?.hasOutput(type))
+}
+
+function resolveDeviceForOperation(operation, index) {
+    const devices = new Map(discoveredDevices)
+    if (device && !devices.has(device.index)) devices.set(device.index, device)
+    if (devices.size === 0) throw new Error("Intiface Central is not connected to a device.")
+    if (index !== undefined) {
+        const target = devices.get(index)
+        if (!target) throw new Error(`Device index ${index} is not connected.`)
+        if (!supportsDeviceOperation(operation, target)) {
+            throw new Error(`Device index ${index} does not support the "${operation}" operation.`)
+        }
+        return target
+    }
+    if (supportsDeviceOperation(operation, device)) return device
+    const target = Array.from(devices.values()).find((candidate) => supportsDeviceOperation(operation, candidate))
+    if (!target) throw new Error(`No connected device supports the "${operation}" operation.`)
+    return target
 }
 
 const deviceAction = createIntifaceDeviceAction({
     minimumDuration: MIN_LINEAR_DURATION_MS,
     maximumDuration: MAX_LINEAR_DURATION_MS,
-    isAvailable: () => Boolean(client?.connected && device),
     isConnected: () => Boolean(client?.connected),
-    supports: supportsDeviceOperation,
+    resolveDevice: resolveDeviceForOperation,
     stopActions,
     stopAll: stopAllNow,
+    stopDevice: async (target) => {
+        if (client?.connected && (discoveredDevices.get(target.index) === target || device === target)) {
+            await target.stop()
+        }
+    },
     execute: executeDeviceToolCommand,
     getConnectedDevices: getConnectedDeviceInfo,
     getFeatureCatalog: getPossibleDeviceFeatures,
@@ -2308,12 +2348,13 @@ async function executeAnalysisDeviceCommand(command, isCurrent) {
     }
     if (command.operation !== "stop") {
         validateIntifaceArguments(command, MIN_LINEAR_DURATION_MS, MAX_LINEAR_DURATION_MS)
+        if (!client?.connected) throw new Error("Intiface Central is not connected.")
+        resolveDeviceForOperation(command.operation, command.device_index)
         stopActions()
         await client.stopAllDevices()
         if (!isCurrent()) return false
     }
-    await deviceAction(command)
-    return true
+    return (await deviceAction(command, isCurrent)) !== false
 }
 
 function registerIntifaceFunctionTool() {
@@ -2591,7 +2632,8 @@ $(async () => {
       getResponseLength: () => parseAnalysisResponseLength($("#intiface-analysis-response-tokens").val()),
       getDevice: () => client?.connected ? device : null,
       getConnectedDevices: getConnectedDeviceInfo,
-      getSupportedOperations: () => ["vibrate", "oscillate", "constrict", "rotate", "linear_pattern"].filter(supportsDeviceOperation),
+      getSupportedOperations: () => ["vibrate", "oscillate", "constrict", "rotate", "linear_pattern"].filter((operation) =>
+        getConnectedDeviceInfo().some((target) => target.supportedOperations.includes(operation))),
       minimumDuration: MIN_LINEAR_DURATION_MS,
       maximumDuration: MAX_LINEAR_DURATION_MS,
       execute: executeAnalysisDeviceCommand,

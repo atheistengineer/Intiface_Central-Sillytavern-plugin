@@ -57,6 +57,7 @@ function createHarness(supported = true) {
         }]]),
         hasOutput: (type) => supported && type === buttplug.OutputType.Constrict,
         runOutput: async (command) => outputs.push(command),
+        stop: async () => {},
     }
     const context = vm.createContext({
         window: { $, SillyTavern: { getContext: () => ({ registerFunctionTool: (value) => { tool = value } }) } },
@@ -97,6 +98,100 @@ test("device inventory reports advertised outputs and identifies unsupported cat
     const catalog = api.getPossibleDeviceFeatures()
     assert.equal(catalog.find((feature) => feature.type === "Constrict").supportedByConnectedDevices, true)
     assert.equal(catalog.find((feature) => feature.type === "Vibrate").supportedByConnectedDevices, false)
+})
+
+test("tool selects a compatible device or the explicitly requested device", async () => {
+    const { api, tool, mockDevice, outputs } = createHarness()
+    const otherOutputs = []
+    const other = {
+        index: 2, name: "Other", features: new Map(),
+        hasOutput: (type) => type === buttplug.OutputType.Vibrate,
+        runOutput: async (output) => otherOutputs.push(output),
+        stop: async () => {},
+    }
+    await api.handleDeviceAdded(mockDevice)
+    await api.handleDeviceAdded(other)
+    otherOutputs.length = 0
+
+    const auto = JSON.parse(await tool.action({ operation: "constrict", intensity: 30 }))
+    assert.equal(auto.device_index, 1)
+    assert.equal(outputs.at(-1).percent, 0.3)
+    assert.equal(otherOutputs.length, 0)
+
+    const selected = JSON.parse(await tool.action({ operation: "vibrate", intensity: 40, device_index: 2 }))
+    assert.equal(selected.device_index, 2)
+    assert.equal(otherOutputs.at(-1).percent, 0.4)
+    await assert.rejects(tool.action({ operation: "constrict", intensity: 30, device_index: 2 }), /does not support/)
+    await assert.rejects(tool.action({ operation: "constrict", intensity: 30, device_index: 99 }), /not connected/)
+    await assert.rejects(tool.action({ operation: "rotate", intensity: 30 }), /No connected device supports/)
+})
+
+test("a scheduled pattern stays on its selected device when another device appears", async () => {
+    const { api, tool, mockDevice, outputs, timers } = createHarness()
+    const otherOutputs = []
+    await api.handleDeviceAdded(mockDevice)
+    await tool.action({ operation: "constrict", pattern: [10, 20], interval: 10, loop: 1, device_index: 1 })
+    await api.handleDeviceAdded({
+        index: 2, name: "Other", features: new Map(),
+        hasOutput: (type) => type === buttplug.OutputType.Constrict,
+        runOutput: async (output) => otherOutputs.push(output),
+        stop: async () => {},
+    })
+    const [id, callback] = timers.entries().next().value
+    timers.delete(id)
+    await callback()
+    assert.equal(outputs.at(-1).percent, 0.2)
+    assert.equal(otherOutputs.length, 0)
+    api.stopActions()
+})
+
+test("automatic selection prefers the active compatible device and explicit selection overrides it", async () => {
+    const { api, tool, mockDevice, outputs } = createHarness()
+    const otherOutputs = []
+    let stops = 0
+    await api.handleDeviceAdded(mockDevice)
+    await api.handleDeviceAdded({
+        index: 2, name: "Other", features: new Map(),
+        hasOutput: (type) => type === buttplug.OutputType.Constrict,
+        runOutput: async (output) => otherOutputs.push(output),
+        stop: async () => { stops++ },
+    })
+
+    const auto = JSON.parse(await tool.action({ operation: "constrict", intensity: 30 }))
+    assert.equal(auto.device_index, 2)
+    assert.equal(otherOutputs.at(-1).percent, 0.3)
+    const explicit = JSON.parse(await tool.action({ operation: "constrict", intensity: 40, device_index: 1 }))
+    assert.equal(explicit.device_index, 1)
+    assert.equal(outputs.at(-1).percent, 0.4)
+    assert.equal(otherOutputs.length, 1)
+    assert.equal(stops, 1)
+})
+
+test("explicit selection routes each output type to the selected device", async () => {
+    const { api, tool, mockDevice, outputs } = createHarness()
+    const otherOutputs = []
+    const types = [buttplug.OutputType.Vibrate, buttplug.OutputType.Oscillate, buttplug.OutputType.Rotate, buttplug.OutputType.HwPositionWithDuration]
+    await api.handleDeviceAdded({
+        index: 2, name: "Other", features: new Map(),
+        hasOutput: (type) => types.includes(type),
+        runOutput: async (output) => otherOutputs.push(output),
+    })
+    await api.handleDeviceAdded(mockDevice)
+    otherOutputs.length = 0
+
+    for (const operation of ["vibrate", "oscillate", "rotate"]) {
+        await tool.action({ operation, intensity: 30, device_index: 2 })
+    }
+    await tool.action({ operation: "linear_pattern", device_index: 2, segments: [{ start: 0, end: 100, durations: [500], loop: 1 }] })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(otherOutputs.map((output) => output.outputType), [
+        buttplug.OutputType.Vibrate,
+        buttplug.OutputType.Oscillate,
+        buttplug.OutputType.Rotate,
+        buttplug.OutputType.HwPositionWithDuration,
+    ])
+    assert.equal(outputs.length, 0)
+    api.stopActions()
 })
 
 test("analysis mode prevents character tool calls", () => {
@@ -171,7 +266,7 @@ test("constrict control is shown only when supported and manual output respects 
         index: 1, name: "Test", features: new Map(), hasOutput: () => false,
     })
     assert.ok(!unsupported.element("#device-1").children.includes(unsupported.element("#constrict-controls")))
-    await assert.rejects(unsupported.tool.action({ operation: "constrict", intensity: 30 }), /does not support/)
+    await assert.rejects(unsupported.tool.action({ operation: "constrict", intensity: 30 }), /supports/)
 })
 
 test("function tool and legacy commands send capped constriction and stop patterns", async () => {

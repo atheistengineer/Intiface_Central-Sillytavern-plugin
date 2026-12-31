@@ -26,11 +26,15 @@ function createTool(overrides = {}) {
         }),
         minimumDuration: 100,
         maximumDuration: 60000,
-        isAvailable: () => state.available,
         isConnected: () => state.connected,
-        supports: () => state.supported,
+        resolveDevice: () => {
+            if (!state.available) throw new Error("Intiface Central is not connected to a device.")
+            if (!state.supported) throw new Error("The connected device does not support this operation.")
+            return devices[0]
+        },
         stopActions: () => calls.stopActions++,
         stopAll: async () => calls.stopAll++,
+        stopDevice: async () => {},
         execute: async (operation, args) => calls.execute.push({ operation, args }),
         getConnectedDevices: () => devices,
         getFeatureCatalog: () => features,
@@ -48,6 +52,7 @@ test("registers the Intiface tool with a structured schema", () => {
     assert.deepEqual(tool.parameters.required, ["operation"])
     assert.ok(tool.parameters.properties.operation.enum.includes("connect_and_scan"))
     assert.ok(tool.parameters.properties.operation.enum.includes("list_features"))
+    assert.equal(tool.parameters.properties.device_index.type, "integer")
     assert.equal(tool.shouldRegister, undefined)
 })
 
@@ -69,6 +74,7 @@ test("valid vibration starts only after validation", async () => {
     const result = JSON.parse(await tool.action({ operation: "vibrate", intensity: 35 }))
 
     assert.equal(result.ok, true)
+    assert.equal(result.device_index, 3)
     assert.equal(calls.stopActions, 1)
     assert.deepEqual(calls.execute, [
         { operation: "vibrate", args: { operation: "vibrate", intensity: 35 } },
@@ -150,6 +156,76 @@ test("invalid arguments do not interrupt an active command", async () => {
 
     assert.equal(calls.stopActions, 0)
     assert.deepEqual(calls.execute, [])
+})
+
+test("validates and forwards an optional device index; stop remains global", async () => {
+    const selected = { index: 7, name: "Other device" }
+    const resolutions = []
+    const { tool, calls } = createTool({
+        resolveDevice: (operation, index) => {
+            resolutions.push({ operation, index })
+            if (index !== 7) throw new Error("Device not connected")
+            return selected
+        },
+        execute: async (operation, args, target) => calls.execute.push({ operation, args, target }),
+    })
+
+    const args = { operation: "vibrate", intensity: 30, device_index: 7 }
+    const result = JSON.parse(await tool.action(args))
+    assert.deepEqual(resolutions, [{ operation: "vibrate", index: 7 }])
+    assert.deepEqual(calls.execute, [{ operation: "vibrate", args, target: selected }])
+    assert.equal(result.device_index, 7)
+    assert.equal(result.device_name, "Other device")
+    for (const index of [-1, 1.5, "7"]) {
+        await assert.rejects(tool.action({ ...args, device_index: index }), /device_index/)
+    }
+    await tool.action({ operation: "stop", device_index: 7 })
+    assert.equal(calls.stopAll, 1)
+    assert.equal(calls.stopActions, 1)
+})
+
+test("switching devices stops the previous device and aborts if the new device disappears", async () => {
+    const first = { index: 1, name: "First" }
+    const second = { index: 2, name: "Second" }
+    let secondConnected = true
+    const stopped = []
+    const executed = []
+    const { tool } = createTool({
+        resolveDevice: (_operation, index) => {
+            if (index === 1) return first
+            if (index === 2 && secondConnected) return second
+            throw new Error("Device not connected")
+        },
+        stopDevice: async (target) => {
+            stopped.push(target.index)
+            secondConnected = false
+        },
+        execute: async (_operation, _args, target) => executed.push(target.index),
+    })
+
+    await tool.action({ operation: "vibrate", intensity: 30, device_index: 1 })
+    await assert.rejects(tool.action({ operation: "vibrate", intensity: 30, device_index: 2 }), /not connected/)
+    assert.deepEqual(stopped, [1])
+    assert.deepEqual(executed, [1])
+})
+
+test("a stale analysis does not start a new device after waiting for the previous stop", async () => {
+    const devices = [{ index: 1, name: "First" }, { index: 2, name: "Second" }]
+    let finishStop
+    let current = true
+    const executed = []
+    const { tool } = createTool({
+        resolveDevice: (_operation, index) => devices.find((item) => item.index === index),
+        stopDevice: () => new Promise((resolve) => { finishStop = resolve }),
+        execute: async (_operation, _args, target) => executed.push(target.index),
+    })
+
+    await tool.action({ operation: "vibrate", intensity: 30, device_index: 1 })
+    const pending = tool.action({ operation: "vibrate", intensity: 30, device_index: 2 }, () => current)
+    current = false
+    finishStop()
+    assert.equal(await pending, false)
+    assert.deepEqual(executed, [1])
 })
 
 test("unsupported operations are rejected before stopping active output", async () => {

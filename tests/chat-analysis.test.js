@@ -34,10 +34,13 @@ function setup(executeOverride, instructions = "Custom instructions", getRespons
         minimumDuration: 100,
         maximumDuration: 60000,
         isConnected: () => Boolean(state.device),
-        isAvailable: () => Boolean(state.device),
-        supports: (operation) => state.supported.includes(operation),
+        resolveDevice: (operation, index) => {
+            if (!state.supported.includes(operation)) throw new Error("Unsupported operation.")
+            return state.connectedDevices.find((item) => item.index === (index ?? 1))
+        },
         stopActions: () => calls.push("stopActions"),
         stopAll: async () => calls.push("stopAll"),
+        stopDevice: async () => {},
         execute: async (operation, args) => calls.push({ operation, args }),
     })
     const analyzer = createChatAnalyzer({
@@ -106,6 +109,33 @@ test("refreshes supported capabilities and supplies the tool schema on every ana
         requests.at(-1).resolve('{"operation":"none"}')
         await pending
     }
+})
+
+test("analysis can select a non-active compatible device and rejects an incompatible selection", async () => {
+    const { analyzer, state, requests, calls, errors } = setup()
+    state.supported = ["vibrate", "linear_pattern", "constrict"]
+    state.connectedDevices.push({ index: 2, name: "Other", active: false, supportedOperations: ["constrict"], features: [] })
+    const command = { operation: "constrict", pattern: [20], interval: 1000, loop: 1, device_index: 2 }
+    let pending = analyzer.analyze(1)
+    requests.at(-1).resolve(JSON.stringify(command))
+    await pending
+    assert.deepEqual(calls, ["stopActions", { operation: "constrict", args: command }])
+
+    pending = analyzer.analyze(1)
+    requests.at(-1).resolve(JSON.stringify({ ...command, device_index: 1 }))
+    await pending
+    assert.match(errors.at(-1), /invalid device or unsupported operation/)
+    assert.equal(calls.length, 2)
+})
+
+test("analysis discards a response if the discovered device inventory changes", async () => {
+    const { analyzer, state, requests, calls, traces } = setup()
+    const pending = analyzer.analyze(1)
+    state.connectedDevices.push({ index: 2, name: "Other", active: false, supportedOperations: ["constrict"], features: [] })
+    requests[0].resolve('{"operation":"stop"}')
+    await pending
+    assert.deepEqual(calls, [])
+    assert.match(traces.at(-1).reason, /Connected devices/)
 })
 
 test("sends the requested default instructions while retaining the output contract", async () => {

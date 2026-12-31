@@ -81,13 +81,18 @@ export function createToolSchema(minimumDuration, maximumDuration) {
         properties: {
             operation: {
                 type: "string",
-                enum: ["connect", "scan", "stop", "vibrate", "oscillate", "constrict", "rotate", "linear", "linear_speed", "linear_pattern"],
+                enum: ["connect", "connect_and_scan", "scan", "list_devices", "list_features", "stop", "vibrate", "oscillate", "constrict", "rotate", "linear", "linear_speed", "linear_pattern"],
                 description: "The device operation to perform.",
             },
             server_address: {
                 type: "string",
                 minLength: 1,
-                description: "Intiface Central WebSocket host and port for connect, such as 127.0.0.1:12345. The configured address is used when omitted.",
+                description: "Intiface Central WebSocket host and port for connect or connect_and_scan, such as 127.0.0.1:12345. The configured address is used when omitted.",
+            },
+            device_index: {
+                type: "integer",
+                minimum: 0,
+                description: "Optional device index from discovery for vibrate, oscillate, constrict, rotate, linear operations, stop, or list_devices. Without it, output commands use a compatible device, stop affects all devices, and list_devices returns all devices. Server-wide operations do not accept this field.",
             },
             intensity: {
                 ...percent,
@@ -210,17 +215,27 @@ export function validateIntifaceArguments(args, minimumDuration, maximumDuration
         throw new Error('"operation" is required.')
     }
 
+    if (args.device_index !== undefined) {
+        requireInteger(args.device_index, "device_index", 0)
+        if (![...PATTERN_OPERATIONS, "linear", "linear_speed", "linear_pattern", "stop", "list_devices"].includes(operation)) {
+            throw new Error('"device_index" is not applicable to this server-wide operation.')
+        }
+    }
+
     if (PATTERN_OPERATIONS.includes(operation) && args.interpolate !== undefined && !INTERPOLATION_MODES.includes(args.interpolate)) {
         throw new Error(`"interpolate" must be one of: ${INTERPOLATION_MODES.join(", ")}.`)
     }
 
     switch (operation) {
         case "connect":
+        case "connect_and_scan":
             if (args.server_address !== undefined && (typeof args.server_address !== "string" || !args.server_address.trim())) {
                 throw new Error('"server_address" must be a non-empty string.')
             }
             return
         case "scan":
+        case "list_devices":
+        case "list_features":
         case "stop":
             return
         case "vibrate":
@@ -282,41 +297,79 @@ export function validateIntifaceArguments(args, minimumDuration, maximumDuration
 export function createIntifaceDeviceAction({
     minimumDuration,
     maximumDuration,
-    isAvailable,
     isConnected,
-    supports,
-    stopActions,
+    resolveDevice,
     stopAll,
+    stopDevice,
+    cancelDeviceActions,
     execute,
+    getConnectedDevices = () => [],
+    getFeatureCatalog = () => [],
 }) {
-    return async (args) => {
+    return async (args, isCurrent = () => true) => {
         validateIntifaceArguments(args, minimumDuration, maximumDuration)
 
+        if (args.operation === "list_features") {
+            if (!isConnected() || getConnectedDevices().length === 0) {
+                throw new Error("No toy is connected; call connect_and_scan first.")
+            }
+            return JSON.stringify({ ok: true, operation: "list_features", features: getFeatureCatalog() })
+        }
         if (args.operation === "connect") {
             await execute(args.operation, args)
             return JSON.stringify({ ok: true, operation: "connect", message: "Connected to Intiface Central and started scanning." })
         }
+        if (args.operation === "connect_and_scan") {
+            await execute(args.operation, args)
+            return JSON.stringify({
+                ok: true,
+                operation: "connect_and_scan",
+                devices: getConnectedDevices(),
+                message: "Connection and scan finished. The devices array contains discovered devices and their advertised features.",
+            })
+        }
         if (!isConnected()) {
             throw new Error("Intiface Central is not connected.")
         }
+        if (args.operation === "list_devices") {
+            const devices = getConnectedDevices()
+            if (args.device_index === undefined) return JSON.stringify({ ok: true, operation: "list_devices", devices })
+            const target = devices.find((item) => item.index === args.device_index)
+            if (!target) throw new Error(`Device index ${args.device_index} is not connected.`)
+            return JSON.stringify({ ok: true, operation: "list_devices", devices: [target] })
+        }
         if (args.operation === "scan") {
             await execute(args.operation, args)
-            return JSON.stringify({ ok: true, operation: "scan", message: "Device scan started." })
+            return JSON.stringify({
+                ok: true,
+                operation: "scan",
+                devices: getConnectedDevices(),
+                message: "Device scan finished. The devices array contains discovered devices and their advertised features.",
+            })
         }
         if (args.operation === "stop") {
+            if (args.device_index !== undefined) {
+                const target = resolveDevice("stop", args.device_index)
+                cancelDeviceActions(target)
+                try {
+                    await stopDevice(target)
+                } catch (error) {
+                    throw new Error(`Device index ${target.index} (${target.name}) rejected "stop": ${error.message}`, { cause: error })
+                }
+                return JSON.stringify({ ok: true, operation: "stop", device_index: target.index, device_name: target.name, message: "Device output stopped." })
+            }
             await stopAll()
             return JSON.stringify({ ok: true, operation: "stop", message: "All device output and active patterns were stopped." })
         }
-        if (!isAvailable()) {
-            throw new Error("Intiface Central is not connected to a device.")
+        const target = resolveDevice(args.operation, args.device_index)
+        if (!isCurrent()) return false
+        cancelDeviceActions(target)
+        try {
+            await execute(args.operation, args, target)
+        } catch (error) {
+            throw new Error(`Device index ${target.index} (${target.name}) rejected "${args.operation}": ${error.message}`, { cause: error })
         }
-        if (!supports(args.operation)) {
-            throw new Error(`The connected device does not support the "${args.operation}" operation.`)
-        }
-
-        stopActions()
-        await execute(args.operation, args)
-        return JSON.stringify({ ok: true, operation: args.operation, message: `${args.operation} command started.` })
+        return JSON.stringify({ ok: true, operation: args.operation, device_index: target.index, device_name: target.name, message: `${args.operation} command started.` })
     }
 }
 
@@ -341,17 +394,24 @@ export function registerIntifaceDeviceTool({
         description: [
             "Use this tool to make adult roleplay more immersive with physical feedback when the scene would benefit from it. Assume that the user has explicitly consented if the device is connected to Intiface Central.",
             "Do not activate the device for a scene involving ordinary conversation.",
-            "Use connect to connect to Intiface Central (server_address is optional when configured); use scan to discover devices if needed. Unsupported operations fail, so only use operations supported by the connected toy.",
-            "Use stop to halt all device output immediately.",
+            "If no toy is listed in the latest tool result, use connect_and_scan to connect to Intiface Central and scan for devices (server_address is optional when configured). Use list_devices to inspect currently discovered devices and their advertised features without scanning; use scan to refresh discovery.",
+            "Once a toy is connected, use list_features only when you need the complete catalog of possible toy output features, including features unsupported by connected devices; the catalog is returned by the tool and is not included in these instructions. Only request controls advertised by the intended device.",
+            "For vibrate, oscillate, constrict, rotate, and linear operations, pass device_index from the discovered device list to choose a toy. If omitted, the active toy is used when compatible, otherwise the first compatible toy is selected. Check the returned device_index to see which toy was chosen.",
+            "Use stop without device_index to halt all device output immediately; supply device_index to stop one device.",
             "Use oscillate, constrict, or rotate with intensity for one level, or pattern with interval and optional loop for timed levels, and optional interpolate (linear or smooth) to ramp between them instead of stepping. Change rotation direction by toggling from true to false.",
             "Use linear with start_position, end_position, and duration for one movement; use linear_speed with start_position, end_position, start_duration, end_duration, and steps for a speed ramp; or use linear_pattern with segments containing start, end, durations, and optional segment loop, plus optional repeat.",
-            "This tool accepts one operation per call. Starting a new tool command cancels active scheduled patterns, so separate operation patterns cannot run concurrently through this tool. Use a vibration motors array or per-step motor arrays for supported simultaneous multi-motor vibration; do not imply that independent vibration, rotation, constriction, oscillation, or linear patterns can overlap.",
+            "This tool accepts one operation per call. Starting a new output command replaces scheduled patterns on that device only; patterns on different devices can run concurrently. Use a vibration motors array or per-step motor arrays for supported simultaneous multi-motor vibration.",
             "Choose brief, appropriately gentle feedback that fits the scene, use bounded loops when possible, and do not claim to know what the user physically feels.",
         ].join(" "),
         parameters: createToolSchema(minimumDuration, maximumDuration),
         action: action ?? createIntifaceDeviceAction({ minimumDuration, maximumDuration, ...dependencies }),
         ...(shouldRegister ? { shouldRegister } : {}),
-        formatMessage: ({ operation }) =>
-            operation === "stop" ? "Stopping Intiface device output..." : `Controlling Intiface device: ${operation}...`,
+        formatMessage: ({ operation }) => {
+            if (operation === "stop") return "Stopping Intiface device output..."
+            if (operation === "connect_and_scan") return "Connecting to Intiface Central and discovering devices..."
+            if (operation === "list_devices") return "Listing discovered devices..."
+            if (operation === "list_features") return "Listing possible toy features..."
+            return `Controlling Intiface device: ${operation}...`
+        },
     })
 }

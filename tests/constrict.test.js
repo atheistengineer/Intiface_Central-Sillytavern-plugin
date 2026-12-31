@@ -65,6 +65,7 @@ function createHarness(supported = true) {
         createIntifaceDeviceAction,
         validateIntifaceArguments,
         localStorage: { getItem: (key) => storage.get(key) ?? null },
+        document: { querySelectorAll: () => [] },
         console,
         setTimeout: (callback) => { const id = ++timerId; timers.set(id, callback); return id },
         clearTimeout: (id) => timers.delete(id),
@@ -76,7 +77,7 @@ function createHarness(supported = true) {
         buttplug = injectedButtplug;
         client = { connected: true };
         device = injectedDevice;
-        globalThis.testApi = { handleDeviceAdded, executeCommand, executeAnalysisDeviceCommand, handleLinearPattern, stopActions, stopAllNow, REGEX_PATTERNS, getClient: () => client, getConnectedDeviceInfo, getPossibleDeviceFeatures };
+        globalThis.testApi = { handleDeviceAdded, handleDeviceRemoved, executeCommand, executeAnalysisDeviceCommand, handleLinearPattern, stopActions, stopAllNow, REGEX_PATTERNS, getClient: () => client, getConnectedDeviceInfo, getPossibleDeviceFeatures };
     `, Object.assign(context, { injectedButtplug: buttplug, injectedDevice: mockDevice }))
     return { api: context.testApi, tool, element, elements, mockDevice, outputs, timers, storage }
 }
@@ -98,6 +99,18 @@ test("device inventory reports advertised outputs and identifies unsupported cat
     const catalog = api.getPossibleDeviceFeatures()
     assert.equal(catalog.find((feature) => feature.type === "Constrict").supportedByConnectedDevices, true)
     assert.equal(catalog.find((feature) => feature.type === "Vibrate").supportedByConnectedDevices, false)
+})
+
+test("device inventory exposes advertised descriptors, ranges, and inputs", () => {
+    const { api, mockDevice } = createHarness()
+    const feature = mockDevice.features.get(0)
+    feature.descriptor = "Pressure actuator"
+    feature.output = () => ({ valueRange: [0, 100], durationRange: [100, 5000] })
+    feature.inputs = new Map([[0, { type: "Battery", valueRange: [0, 100], commands: ["Read"] }]])
+    const info = JSON.parse(JSON.stringify(api.getConnectedDeviceInfo()))[0].features[0]
+    assert.equal(info.name, "Pressure actuator")
+    assert.deepEqual(info.outputs, [{ type: "Constrict", valueRange: [0, 100], durationRange: [100, 5000] }])
+    assert.deepEqual(info.inputs, [{ type: "Battery", valueRange: [0, 100], commands: ["Read"] }])
 })
 
 test("tool selects a compatible device or the explicitly requested device", async () => {
@@ -164,7 +177,7 @@ test("automatic selection prefers the active compatible device and explicit sele
     assert.equal(explicit.device_index, 1)
     assert.equal(outputs.at(-1).percent, 0.4)
     assert.equal(otherOutputs.length, 1)
-    assert.equal(stops, 1)
+    assert.equal(stops, 0)
 })
 
 test("explicit selection routes each output type to the selected device", async () => {
@@ -176,6 +189,7 @@ test("explicit selection routes each output type to the selected device", async 
         hasOutput: (type) => types.includes(type),
         runOutput: async (output) => otherOutputs.push(output),
     })
+
     await api.handleDeviceAdded(mockDevice)
     otherOutputs.length = 0
 
@@ -194,6 +208,18 @@ test("explicit selection routes each output type to the selected device", async 
     api.stopActions()
 })
 
+test("failed initial scalar patterns identify the selected device", async () => {
+    const { tool, mockDevice } = createHarness()
+    mockDevice.hasOutput = (type) => [buttplug.OutputType.Oscillate, buttplug.OutputType.Rotate].includes(type)
+    mockDevice.runOutput = async () => { throw new Error("transport rejected output") }
+    for (const operation of ["oscillate", "rotate"]) {
+        await assert.rejects(
+            tool.action({ operation, device_index: 1, pattern: [30], interval: 100, loop: 1 }),
+            /Device index 1 \(Test device\) rejected.*transport rejected output/,
+        )
+    }
+})
+
 test("analysis mode prevents character tool calls", () => {
     const { tool, storage } = createHarness()
     assert.equal(tool.shouldRegister(), true)
@@ -202,22 +228,94 @@ test("analysis mode prevents character tool calls", () => {
     assert.throws(() => tool.action({ operation: "stop" }), /configured for chat analysis/)
 })
 
-test("analysis validates before stopping output and discards results invalidated during stop", async () => {
+test("analysis validates and rejects stale commands without stopping output", async () => {
     const { api, outputs } = createHarness()
-    let finishStop
     let stops = 0
-    api.getClient().stopAllDevices = () => {
-        stops++
-        return new Promise((resolve) => { finishStop = resolve })
-    }
+    api.getClient().stopAllDevices = async () => { stops++ }
     await assert.rejects(api.executeAnalysisDeviceCommand({ operation: "constrict", pattern: [101], interval: 1000, loop: 1 }, () => true), /between/)
     assert.equal(stops, 0)
-    let current = true
-    const pending = api.executeAnalysisDeviceCommand({ operation: "constrict", pattern: [30], interval: 1000, loop: 1 }, () => current)
-    current = false
-    finishStop()
-    await pending
-    assert.equal(stops, 1)
+    assert.equal(await api.executeAnalysisDeviceCommand({ operation: "constrict", pattern: [30], interval: 1000, loop: 1 }, () => false), false)
+    assert.equal(stops, 0)
+    assert.equal(outputs.length, 0)
+})
+
+test("global stop reports a device server failure to the tool caller", async () => {
+    const { api, tool } = createHarness()
+    api.getClient().stopAllDevices = async () => { throw new Error("stop failed") }
+    await assert.rejects(tool.action({ operation: "stop" }), /stop failed/)
+})
+
+test("patterns on two devices run concurrently and replacement and stops are isolated", async () => {
+    const { api, tool, mockDevice, outputs, timers } = createHarness()
+    const otherOutputs = []
+    let otherStops = 0
+    let globalStops = 0
+    const other = {
+        index: 2, name: "Other", features: new Map(),
+        hasOutput: (type) => type === buttplug.OutputType.Constrict,
+        runOutput: async (output) => otherOutputs.push(output),
+        stop: async () => { otherStops++ },
+    }
+    api.getClient().stopAllDevices = async () => { globalStops++ }
+    await api.handleDeviceAdded(mockDevice)
+    await api.handleDeviceAdded(other)
+    await tool.action({ operation: "constrict", device_index: 1, pattern: [10, 20], interval: 100, loop: 2 })
+    await api.executeAnalysisDeviceCommand({ operation: "constrict", device_index: 2, pattern: [30, 40], interval: 100, loop: 2 }, () => true)
+    assert.equal(timers.size, 2)
+    assert.equal(globalStops, 0)
+    await tool.action({ operation: "constrict", device_index: 1, intensity: 50 })
+    assert.equal(timers.size, 1)
+    const [id, callback] = timers.entries().next().value
+    timers.delete(id)
+    await callback()
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(outputs.at(-1).percent, 0.5)
+    assert.equal(otherOutputs.at(-1).percent, 0.4)
+    assert.equal(otherStops, 0)
+    await tool.action({ operation: "constrict", device_index: 1, pattern: [10, 20], interval: 100, loop: 2 })
+    assert.equal(timers.size, 2)
+    await tool.action({ operation: "stop", device_index: 2 })
+    assert.equal(otherStops, 1)
+    assert.equal(timers.size, 1)
+    await tool.action({ operation: "stop" })
+    assert.equal(globalStops, 1)
+    assert.equal(timers.size, 0)
+})
+
+test("removing one device leaves the other device pattern running", async () => {
+    const { api, tool, mockDevice, outputs, timers } = createHarness()
+    const other = {
+        index: 2, name: "Other", features: new Map(),
+        hasOutput: (type) => type === buttplug.OutputType.Constrict,
+        runOutput: async () => {},
+        stop: async () => {},
+    }
+    await api.handleDeviceAdded(mockDevice)
+    await api.handleDeviceAdded(other)
+    await tool.action({ operation: "constrict", device_index: 1, pattern: [10, 20], interval: 100, loop: 1 })
+    await tool.action({ operation: "constrict", device_index: 2, pattern: [30, 40], interval: 100, loop: 1 })
+    api.handleDeviceRemoved(other)
+    assert.equal(timers.size, 1)
+    const [id, callback] = timers.entries().next().value
+    timers.delete(id)
+    await callback()
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(outputs.at(-1).percent, 0.2)
+    api.stopActions()
+})
+
+test("refreshing the surviving device does not send an initialization zero", async () => {
+    const { api, mockDevice, outputs } = createHarness()
+    mockDevice.hasOutput = (type) => type === buttplug.OutputType.Vibrate
+    mockDevice.features.get(0).hasOutput = (type) => type === buttplug.OutputType.Vibrate
+    mockDevice.features.get(0).runOutput = async (output) => outputs.push(output)
+    await api.handleDeviceAdded(mockDevice)
+    assert.equal(outputs.length, 1)
+    const other = { index: 2, name: "Other", features: new Map(), hasOutput: () => false, runOutput: async () => {} }
+    await api.handleDeviceAdded(other)
+    outputs.length = 0
+    api.handleDeviceRemoved(other)
+    await new Promise((resolve) => setImmediate(resolve))
     assert.equal(outputs.length, 0)
 })
 

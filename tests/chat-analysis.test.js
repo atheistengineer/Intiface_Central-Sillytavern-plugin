@@ -38,7 +38,7 @@ function setup(executeOverride, instructions = "Custom instructions", getRespons
             if (!state.supported.includes(operation)) throw new Error("Unsupported operation.")
             return state.connectedDevices.find((item) => item.index === (index ?? 1))
         },
-        stopActions: () => calls.push("stopActions"),
+        cancelDeviceActions: () => calls.push("cancelDeviceActions"),
         stopAll: async () => calls.push("stopAll"),
         stopDevice: async () => {},
         execute: async (operation, args) => calls.push({ operation, args }),
@@ -87,7 +87,7 @@ test("sends editable instructions and recent user/character text and executes a 
     const command = { operation: "vibrate", pattern: [20, 40], interval: 1000, loop: 1 }
     requests[0].resolve(JSON.stringify(command))
     await pending
-    assert.deepEqual(calls, ["stopActions", { operation: "vibrate", args: command }])
+    assert.deepEqual(calls, ["cancelDeviceActions", { operation: "vibrate", args: command }])
     assert.deepEqual(errors, [])
     assert.deepEqual(traces.map((event) => event.stage), ["request", "response", "executing", "command-finished"])
     assert.equal(traces[0].options, requests[0].args)
@@ -119,7 +119,7 @@ test("analysis can select a non-active compatible device and rejects an incompat
     let pending = analyzer.analyze(1)
     requests.at(-1).resolve(JSON.stringify(command))
     await pending
-    assert.deepEqual(calls, ["stopActions", { operation: "constrict", args: command }])
+    assert.deepEqual(calls, ["cancelDeviceActions", { operation: "constrict", args: command }])
 
     pending = analyzer.analyze(1)
     requests.at(-1).resolve(JSON.stringify({ ...command, device_index: 1 }))
@@ -276,8 +276,8 @@ test("executes varying intervals and accepts the one-minute duration boundary", 
         await pending
     }
     assert.deepEqual(calls, [
-        "stopActions", { operation: "vibrate", args: commands[0] },
-        "stopActions", { operation: "vibrate", args: commands[1] },
+        "cancelDeviceActions", { operation: "vibrate", args: commands[0] },
+        "cancelDeviceActions", { operation: "vibrate", args: commands[1] },
     ])
     assert.deepEqual(errors, [])
 })
@@ -288,7 +288,7 @@ test("accepts finite linear patterns and reports generation errors", async () =>
     const command = { operation: "linear_pattern", segments: [{ start: 0, end: 80, durations: [1000], loop: 2 }], repeat: false }
     requests[0].resolve(`\`\`\`json\n${JSON.stringify(command)}\n\`\`\``)
     await pending
-    assert.deepEqual(calls, ["stopActions", { operation: "linear_pattern", args: command }])
+    assert.deepEqual(calls, ["cancelDeviceActions", { operation: "linear_pattern", args: command }])
 
     const failed = analyzer.analyze(1)
     requests[1].reject(new Error("API unavailable"))
